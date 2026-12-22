@@ -1,0 +1,234 @@
+/* Target `isa`: an instruction set from a description.
+   Copyright (C) 2026 The authors of the HLS project.
+
+   This file is part of a modified GCC.
+
+   GCC is free software; you can redistribute it and/or modify it
+   under the terms of the GNU General Public License as published
+   by the Free Software Foundation; either version 3, or (at your
+   option) any later version.
+
+   GCC is distributed in the hope that it will be useful, but WITHOUT
+   ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+   or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public
+   License for more details.
+
+   You should have received a copy of the GNU General Public License
+   along with GCC; see the file COPYING3.  If not see
+   <http://www.gnu.org/licenses/>.  */
+
+/* Everything here is the same for every instruction set.  What differs is in
+   isa-set.h and isa-insns.md, which hls-isa writes: --with-isa=<directory>
+   says where they are.  So far a set has 32-bit registers and is
+   little-endian.  */
+
+#ifndef GCC_ISA_H
+#define GCC_ISA_H
+
+#include "isa-set.h"
+
+#define TARGET_CPU_CPP_BUILTINS()		\
+  do						\
+    {						\
+      builtin_define ("__isa__");		\
+      builtin_define ("__isa_" ISA_NAME);	\
+      builtin_assert ("cpu=isa");		\
+      builtin_assert ("machine=isa");		\
+    }						\
+  while (0)
+
+/* There is no C library yet; one would bring crt0.o.  */
+#undef STARTFILE_SPEC
+#define STARTFILE_SPEC "%{!nostartfiles:crt0%O%s}"
+#undef ENDFILE_SPEC
+#define ENDFILE_SPEC ""
+
+/* Storage.  */
+
+#define BITS_BIG_ENDIAN 0
+#define BYTES_BIG_ENDIAN 0
+#define WORDS_BIG_ENDIAN 0
+#define UNITS_PER_WORD 4
+#define PARM_BOUNDARY 32
+#define STACK_BOUNDARY ISA_STACK_ALIGN
+#define PREFERRED_STACK_BOUNDARY ISA_STACK_ALIGN
+#define FUNCTION_BOUNDARY (ISA_BYTES * 8)
+#define BIGGEST_ALIGNMENT 128
+#define EMPTY_FIELD_BOUNDARY 32
+#define STRICT_ALIGNMENT 1
+#define PCC_BITFIELD_TYPE_MATTERS 1
+
+#define PROMOTE_MODE(MODE, UNSIGNEDP, TYPE)	\
+  do						\
+    {						\
+      if (GET_MODE_CLASS (MODE) == MODE_INT	\
+	  && GET_MODE_SIZE (MODE) < UNITS_PER_WORD) \
+	(MODE) = word_mode;			\
+    }						\
+  while (0)
+
+/* Types.  */
+
+#define SHORT_TYPE_SIZE 16
+#define INT_TYPE_SIZE 32
+#define LONG_TYPE_SIZE 32
+#define LONG_LONG_TYPE_SIZE 64
+#define DEFAULT_SIGNED_CHAR 0
+#undef SIZE_TYPE
+#define SIZE_TYPE "unsigned int"
+#undef PTRDIFF_TYPE
+#define PTRDIFF_TYPE "int"
+#undef WCHAR_TYPE
+#define WCHAR_TYPE "int"
+#undef WCHAR_TYPE_SIZE
+#define WCHAR_TYPE_SIZE 32
+
+/* Registers: those of the set, then two that are gone in the end.  */
+
+#define ARG_POINTER_REGNUM ISA_REGISTERS
+#define FRAME_POINTER_REGNUM (ISA_REGISTERS + 1)
+#define FIRST_PSEUDO_REGISTER (ISA_REGISTERS + 2)
+#define STACK_POINTER_REGNUM ISA_STACK_POINTER
+#define HARD_FRAME_POINTER_REGNUM ISA_FRAME_POINTER
+#define STATIC_CHAIN_REGNUM ISA_STATIC_CHAIN
+
+#define REGISTER_NAMES { ISA_REGISTER_NAMES, "?ap", "?fp" }
+#define ADDITIONAL_REGISTER_NAMES { ISA_MORE_NAMES }
+#define FIXED_REGISTERS { ISA_FIXED, 1, 1 }
+#define CALL_USED_REGISTERS { ISA_CALL_USED, 1, 1 }
+#define REG_ALLOC_ORDER \
+  { ISA_ALLOCATION_ORDER, ARG_POINTER_REGNUM, FRAME_POINTER_REGNUM }
+
+enum reg_class { NO_REGS, GENERAL_REGS, ALL_REGS, LIM_REG_CLASSES };
+#define N_REG_CLASSES ((int) LIM_REG_CLASSES)
+#define REG_CLASS_NAMES { "NO_REGS", "GENERAL_REGS", "ALL_REGS" }
+#if ISA_REGISTERS > 32
+#error more than 32 registers need REG_CLASS_CONTENTS of more words
+#endif
+#define ISA_ALL_REGISTERS 0xffffffffu, 0xffffffffu
+#define REG_CLASS_CONTENTS \
+  { { 0, 0 }, { ISA_ALL_REGISTERS }, { ISA_ALL_REGISTERS } }
+#define REGNO_REG_CLASS(REGNO) GENERAL_REGS
+#define BASE_REG_CLASS GENERAL_REGS
+#define INDEX_REG_CLASS NO_REGS
+#define REGNO_OK_FOR_INDEX_P(REGNO) 0
+#define REGNO_OK_FOR_BASE_P(REGNO) \
+  ((REGNO) < FIRST_PSEUDO_REGISTER \
+   || (unsigned) reg_renumber[REGNO] < FIRST_PSEUDO_REGISTER)
+#define MAX_REGS_PER_ADDRESS 1
+
+/* The frame.  From the top: arguments on the stack; registers that held
+   arguments, if the function takes a variable number; saved registers;
+   variables; arguments for the functions it calls.  */
+
+#define STACK_GROWS_DOWNWARD 1
+#define FRAME_GROWS_DOWNWARD 1
+#define ACCUMULATE_OUTGOING_ARGS 1
+#define STACK_POINTER_OFFSET 0
+#define FIRST_PARM_OFFSET(FNDECL) 0
+#define EXIT_IGNORE_STACK 1
+#define ELIMINABLE_REGS \
+  { { ARG_POINTER_REGNUM, STACK_POINTER_REGNUM }, \
+    { ARG_POINTER_REGNUM, HARD_FRAME_POINTER_REGNUM }, \
+    { FRAME_POINTER_REGNUM, STACK_POINTER_REGNUM }, \
+    { FRAME_POINTER_REGNUM, HARD_FRAME_POINTER_REGNUM } }
+#define INITIAL_ELIMINATION_OFFSET(FROM, TO, OFFSET) \
+  ((OFFSET) = isa_initial_elimination_offset (FROM, TO))
+#define RETURN_ADDR_RTX isa_return_addr
+#define INCOMING_RETURN_ADDR_RTX gen_rtx_REG (Pmode, ISA_RETURN_ADDRESS)
+#define DWARF_FRAME_RETURN_COLUMN ISA_RETURN_ADDRESS
+#define DWARF2_DEBUGGING_INFO 1
+
+/* To return to an exception's handler: what it reads, and how much further up
+   its frame is.  */
+#define EH_RETURN_DATA_REGNO(N) \
+  ((N) < 4 ? ISA_FIRST_ARGUMENT + (N) : INVALID_REGNUM)
+#define EH_RETURN_STACKADJ_RTX gen_rtx_REG (Pmode, ISA_FIRST_ARGUMENT + 4)
+
+/* Calls.  */
+
+typedef struct
+{
+  int words; /* registers for arguments that are taken */
+} CUMULATIVE_ARGS;
+#define INIT_CUMULATIVE_ARGS(CUM, FNTYPE, LIBNAME, FNDECL, N_NAMED_ARGS) \
+  ((CUM).words = 0)
+#define FUNCTION_ARG_REGNO_P(REGNO) \
+  IN_RANGE (REGNO, ISA_FIRST_ARGUMENT, ISA_FIRST_ARGUMENT + ISA_ARGUMENTS - 1)
+#define DEFAULT_PCC_STRUCT_RETURN 0
+#define FUNCTION_PROFILER(FILE, LABELNO) \
+  sorry ("profiling is not supported for this target")
+/* Functions within functions work while nobody takes their address.  */
+#define TRAMPOLINE_SIZE 16
+#define TRAMPOLINE_ALIGNMENT 32
+
+/* Code.  */
+
+#define Pmode SImode
+#define FUNCTION_MODE SImode
+#define CASE_VECTOR_MODE SImode
+#define MOVE_MAX UNITS_PER_WORD
+#define SLOW_BYTE_ACCESS 1
+#define NO_FUNCTION_CSE 1
+#define WORD_REGISTER_OPERATIONS 1
+#define STORE_FLAG_VALUE 1
+#define SHIFT_COUNT_TRUNCATED ISA_SHIFT_TRUNCATES
+#define BRANCH_COST(SPEED_P, PREDICTABLE_P) 2
+#define LOAD_EXTEND_OP(MODE) isa_load_extend (MODE)
+#define LOGICAL_OP_NON_SHORT_CIRCUIT 0
+
+/* Loads that extend one way may be missing.  */
+#if ISA_HAVE_U8
+#define ISA_LOAD_TEXT_8 ISA_TEXT_LOAD_U8
+#else
+#define ISA_LOAD_TEXT_8 ISA_TEXT_LOAD_S8
+#define ISA_TEXT_LOAD_U8 ""
+#endif
+#if ISA_HAVE_U16
+#define ISA_LOAD_TEXT_16 ISA_TEXT_LOAD_U16
+#else
+#define ISA_LOAD_TEXT_16 ISA_TEXT_LOAD_S16
+#define ISA_TEXT_LOAD_U16 ""
+#endif
+#if !ISA_HAVE_S8
+#define ISA_TEXT_LOAD_S8 ""
+#endif
+#if !ISA_HAVE_S16
+#define ISA_TEXT_LOAD_S16 ""
+#endif
+#define ISA_LOAD_TEXT_32 ISA_TEXT_LOAD32
+
+/* What loads of less than a register do above it.  */
+#define isa_load_extend(MODE)				\
+  ((MODE) == QImode ? (ISA_HAVE_U8 ? ZERO_EXTEND : SIGN_EXTEND)	\
+   : (MODE) == HImode ? (ISA_HAVE_U16 ? ZERO_EXTEND : SIGN_EXTEND) \
+   : UNKNOWN)
+
+/* Text.  */
+
+#define ASM_APP_ON ""
+#define ASM_APP_OFF ""
+#define ASM_COMMENT_START "#"
+#define LOCAL_LABEL_PREFIX "."
+#define GLOBAL_ASM_OP "\t.globl\t"
+#define TEXT_SECTION_ASM_OP "\t.text"
+#define DATA_SECTION_ASM_OP "\t.data"
+#undef BSS_SECTION_ASM_OP
+#define BSS_SECTION_ASM_OP "\t.bss"
+#define ASM_OUTPUT_ALIGN(FILE, LOG)			\
+  do							\
+    {							\
+      if ((LOG) != 0)					\
+	fprintf (FILE, "\t.p2align\t%d\n", (int) (LOG));	\
+    }							\
+  while (0)
+#define ASM_OUTPUT_ADDR_VEC_ELT(FILE, VALUE) \
+  asm_fprintf (FILE, "\t.4byte\t%LL%d\n", VALUE)
+
+struct GTY(()) machine_function
+{
+  /* Bytes of registers saved for va_arg.  */
+  int varargs_size;
+};
+
+#endif

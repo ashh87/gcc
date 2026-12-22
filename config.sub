@@ -1235,6 +1235,7 @@ case $cpu-$vendor in
 			| mipstx39 | mipstx39el \
 			| mmix \
 			| mn10200 | mn10300 \
+			| isa \
 			| moxie \
 			| mt \
 			| msp430 \

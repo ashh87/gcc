@@ -1,0 +1,78 @@
+/* Floating point in software.
+   Copyright (C) 2026 The authors of the HLS project.
+
+   This file is part of a modified GCC.
+
+   GCC is free software; you can redistribute it and/or modify it
+   under the terms of the GNU General Public License as published
+   by the Free Software Foundation; either version 3, or (at your
+   option) any later version.
+
+   GCC is distributed in the hope that it will be useful, but WITHOUT
+   ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+   or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public
+   License for more details.
+
+   Under Section 7 of GPL version 3, you are granted additional
+   permissions described in the GCC Runtime Library Exception, version
+   3.1, as published by the Free Software Foundation.
+
+   You should have received a copy of the GNU General Public License and
+   a copy of the GCC Runtime Library Exception along with this program;
+   see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
+   <http://www.gnu.org/licenses/>.  */
+
+#define _FP_W_TYPE_SIZE		32
+#define _FP_W_TYPE		unsigned long
+#define _FP_WS_TYPE		signed long
+#define _FP_I_TYPE		long
+
+#define _FP_MUL_MEAT_S(R,X,Y) \
+  _FP_MUL_MEAT_1_wide (_FP_WFRACBITS_S, R, X, Y, umul_ppmm)
+#define _FP_MUL_MEAT_D(R,X,Y) \
+  _FP_MUL_MEAT_2_wide (_FP_WFRACBITS_D, R, X, Y, umul_ppmm)
+#define _FP_MUL_MEAT_Q(R,X,Y) \
+  _FP_MUL_MEAT_4_wide (_FP_WFRACBITS_Q, R, X, Y, umul_ppmm)
+
+#define _FP_DIV_MEAT_S(R,X,Y)	_FP_DIV_MEAT_1_udiv_norm (S, R, X, Y)
+#define _FP_DIV_MEAT_D(R,X,Y)	_FP_DIV_MEAT_2_udiv (D, R, X, Y)
+#define _FP_DIV_MEAT_Q(R,X,Y)	_FP_DIV_MEAT_4_udiv (Q, R, X, Y)
+
+/* A result that is not a number is always the same one.  */
+#define _FP_NANFRAC_S		_FP_QNANBIT_S
+#define _FP_NANFRAC_D		_FP_QNANBIT_D, 0
+#define _FP_NANFRAC_Q		_FP_QNANBIT_Q, 0, 0, 0
+#define _FP_NANSIGN_S		0
+#define _FP_NANSIGN_D		0
+#define _FP_NANSIGN_Q		0
+#define _FP_KEEPNANFRACP	0
+#define _FP_QNANNEGATEDP	0
+#define _FP_CHOOSENAN(fs, wc, R, X, Y, OP)		\
+  do							\
+    {							\
+      R##_s = _FP_NANSIGN_##fs;				\
+      _FP_FRAC_SET_##wc (R, _FP_NANFRAC_##fs);		\
+      R##_c = FP_CLS_NAN;				\
+    }							\
+  while (0)
+
+/* Rounding to the nearest, and no flags.  */
+#define FP_ROUNDMODE		FP_RND_NEAREST
+#define FP_RND_NEAREST		0
+#define FP_RND_ZERO		1
+#define FP_RND_PINF		2
+#define FP_RND_MINF		3
+#define FP_EX_INVALID		0x01
+#define FP_EX_DIVZERO		0x02
+#define FP_EX_OVERFLOW		0x04
+#define FP_EX_UNDERFLOW		0x08
+#define FP_EX_INEXACT		0x10
+#define _FP_TININESS_AFTER_ROUNDING 1
+
+#define __LITTLE_ENDIAN		1234
+#define __BIG_ENDIAN		4321
+#define __BYTE_ORDER		__LITTLE_ENDIAN
+
+#define strong_alias(name, aliasname) _strong_alias (name, aliasname)
+#define _strong_alias(name, aliasname) \
+  extern __typeof (name) aliasname __attribute__ ((alias (#name)));

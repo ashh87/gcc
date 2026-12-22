@@ -1877,6 +1877,19 @@ amdgcn-*-amdhsa)
 	gcc_cv_initfini_array=yes
 	thread_file=gcn
 	;;
+isa-*-elf)
+	# The instruction set: two files that hls-isa wrote.
+	if test ! -f "${with_isa}/isa-set.h" || test ! -f "${with_isa}/isa-insns.md"; then
+		echo "--with-isa=<directory of isa-set.h and isa-insns.md> is needed" 1>&2
+		exit 1
+	fi
+	gas=yes
+	gnu_ld=yes
+	tm_file="elfos.h newlib-stdint.h ${tm_file}"
+	tmake_file="${tmake_file} isa/t-isa"
+	# To t-isa; there are no multilibs.
+	TM_MULTILIB_CONFIG="${with_isa}"
+	;;
 moxie-*-elf)
 	gas=yes
 	gnu_ld=yes

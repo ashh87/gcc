@@ -1,0 +1,328 @@
+;; What every instruction set has, with the texts of isa-set.h.
+;; Copyright (C) 2026 The authors of the HLS project.
+;;
+;; This file is part of a modified GCC.
+;;
+;; GCC is free software; you can redistribute it and/or modify it
+;; under the terms of the GNU General Public License as published
+;; by the Free Software Foundation; either version 3, or (at your
+;; option) any later version.
+;;
+;; GCC is distributed in the hope that it will be useful, but WITHOUT
+;; ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+;; or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public
+;; License for more details.
+;;
+;; You should have received a copy of the GNU General Public License
+;; along with GCC; see the file COPYING3.  If not see
+;; <http://www.gnu.org/licenses/>.
+
+(define_c_enum "unspecv" [UNSPECV_BLOCKAGE])
+
+(include "predicates.md")
+(include "constraints.md")
+
+;; In bytes.
+(define_attr "length" "" (const_int LENGTH))
+(define_attr "type" "alu,mul,div,load,store,branch,call,two,many"
+  (const_string "alu"))
+(define_asm_attributes
+  [(set (attr "length") (const_int LENGTH)) (set_attr "type" "many")])
+
+(define_mode_iterator SHORT [QI HI])
+(define_mode_iterator MOVE [QI HI SI SF])
+(define_mode_attr bits [(QI "8") (HI "16") (SI "32") (SF "32")])
+(define_code_iterator any_extend [sign_extend zero_extend])
+(define_code_attr extend [(sign_extend "extend") (zero_extend "zero_extend")])
+(define_code_attr SU [(sign_extend "S") (zero_extend "U")])
+(define_code_iterator any_extract [sign_extract zero_extract])
+(define_code_attr extract [(sign_extract "extract") (zero_extract "extractu")])
+(define_code_attr shift [(sign_extract "ashiftrt") (zero_extract "lshiftrt")])
+(define_code_attr is_unsigned [(sign_extend "false") (zero_extend "true")
+			       (sign_extract "false") (zero_extract "true")])
+
+;; Moves.
+
+(define_expand "mov<mode>"
+  [(set (match_operand:MOVE 0 "nonimmediate_operand")
+	(match_operand:MOVE 1 "general_operand"))]
+  ""
+{
+  isa_expand_move (<MODE>mode, operands[0], operands[1]);
+  DONE;
+})
+
+(define_insn "*mov<mode>"
+  [(set (match_operand:MOVE 0 "nonimmediate_operand" "=r,r,r,r,r,m")
+	(match_operand:MOVE 1 "isa_move_operand"     " r,Z,I,U,m,rZ"))]
+  "register_operand (operands[0], <MODE>mode)
+   || reg_or_0_operand (operands[1], <MODE>mode)"
+{
+  switch (which_alternative)
+    {
+    case 0:
+      return ISA_TEXT_MOVE;
+    case 1:
+      operands[1] = const0_rtx;
+      return ISA_TEXT_SMALL;
+    case 2:
+      return ISA_TEXT_SMALL;
+    case 3:
+      return ISA_TEXT_UPPER;
+    case 4:
+      return ISA_LOAD_TEXT_<bits>;
+    default:
+      return ISA_TEXT_STORE<bits>;
+    }
+}
+  [(set_attr "type" "alu,alu,alu,alu,load,store")])
+
+;; An address: the upper part of it, then the rest, which may instead be the
+;; offset of a load or store.
+(define_insn "*high"
+  [(set (match_operand:SI 0 "register_operand" "=r")
+	(high:SI (match_operand:SI 1 "isa_symbolic_operand" "i")))]
+  ""
+{ return ISA_TEXT_HIGH; })
+
+(define_insn "*low"
+  [(set (match_operand:SI 0 "register_operand" "=r")
+	(lo_sum:SI (match_operand:SI 1 "register_operand" "r")
+		   (match_operand:SI 2 "isa_symbolic_operand" "i")))]
+  ""
+{ return ISA_TEXT_LOW; })
+
+;; Extension.  Of a register, if an instruction does it, in isa-insns.md.
+
+(define_expand "<extend><mode>si2"
+  [(set (match_operand:SI 0 "register_operand")
+	(any_extend:SI (match_operand:SHORT 1 "nonimmediate_operand")))]
+  ""
+{
+  if (!ISA_HAVE_<SU><bits>)
+    operands[1] = force_reg (<MODE>mode, operands[1]);
+})
+
+;; Otherwise by shifts, but as one until registers are known: so it can still
+;; become a part of an instruction that does more.  A split looks only at what an
+;; insn is like, so ask whether it was not an instruction of isa-insns.md.
+(define_insn_and_split "*shifts_<extend><mode>"
+  [(set (match_operand:SI 0 "register_operand" "=r")
+	(any_extend:SI (match_operand:SHORT 1 "register_operand" "r")))]
+  ""
+  "#"
+  "&& reload_completed
+   && isa_two_p (insn)"
+  [(const_int 0)]
+{
+  isa_split_extend (operands[0], operands[1], <is_unsigned>);
+  DONE;
+}
+  [(set_attr "type" "two") (set (attr "length") (const_int LENGTH_TWO))])
+
+;; The same for a part of a register, unless a number can mask it.
+(define_insn_and_split "*shifts_<extract>"
+  [(set (match_operand:SI 0 "register_operand" "=r")
+	(any_extract:SI (match_operand:SI 1 "register_operand" "r")
+			(match_operand 2 "const_int_operand" "n")
+			(match_operand 3 "const_int_operand" "n")))]
+  "INTVAL (operands[2]) > 0 && INTVAL (operands[3]) > 0
+   && INTVAL (operands[2]) + INTVAL (operands[3]) < 32
+   && (!<is_unsigned>
+       || (HOST_WIDE_INT_1 << INTVAL (operands[2])) - 1 > ISA_SMALL_MAX)"
+  "#"
+  "&& reload_completed && isa_two_p (insn)"
+  [(set (match_dup 0) (ashift:SI (match_dup 1) (match_dup 2)))
+   (set (match_dup 0) (<shift>:SI (match_dup 0) (match_dup 3)))]
+{
+  int width = INTVAL (operands[2]);
+  operands[2] = GEN_INT (32 - width - INTVAL (operands[3]));
+  operands[3] = GEN_INT (32 - width);
+}
+  [(set_attr "type" "two") (set (attr "length") (const_int LENGTH_TWO))])
+
+(define_insn "*load_<extend><mode>"
+  [(set (match_operand:SI 0 "register_operand" "=r")
+	(any_extend:SI (match_operand:SHORT 1 "memory_operand" "m")))]
+  "ISA_HAVE_<SU><bits>"
+{ return ISA_TEXT_LOAD_<SU><bits>; }
+  [(set_attr "type" "load")])
+
+;; Comparisons and branches.
+
+(define_expand "cstoresi4"
+  [(set (match_operand:SI 0 "register_operand")
+	(match_operator:SI 1 "ordered_comparison_operator"
+	  [(match_operand:SI 2 "register_operand")
+	   (match_operand:SI 3 "nonmemory_operand")]))]
+  ""
+{
+  if (isa_expand_cstore (operands))
+    DONE;
+  FAIL;
+})
+
+(define_expand "cbranchsi4"
+  [(set (pc)
+	(if_then_else (match_operator 0 "ordered_comparison_operator"
+			[(match_operand:SI 1 "register_operand")
+			 (match_operand:SI 2 "nonmemory_operand")])
+		      (label_ref (match_operand 3 ""))
+		      (pc)))]
+  ""
+{ isa_expand_cbranch (operands); })
+
+;; One that does not reach goes around a jump.
+(define_insn "*branch"
+  [(set (pc)
+	(if_then_else (match_operator 0 "isa_branch_operator"
+			[(match_operand:SI 1 "reg_or_0_operand" "rZ")
+			 (match_operand:SI 2 "reg_or_0_operand" "rZ")])
+		      (label_ref (match_operand 3 "" ""))
+		      (pc)))]
+  ""
+{ return isa_output_branch (insn, operands); }
+  [(set_attr "type" "branch")
+   (set (attr "length")
+	(if_then_else
+	  (and (match_operand 0 "isa_direct_branch_operator" "")
+	       (and (ge (minus (match_dup 3) (pc)) (const_int BRANCH_LOW))
+		    (le (minus (match_dup 3) (pc)) (const_int BRANCH_HIGH))))
+	  (const_int LENGTH)
+	  (const_int LENGTH_AROUND)))])
+
+(define_insn "jump"
+  [(set (pc) (label_ref (match_operand 0 "" "")))]
+  ""
+{ return ISA_TEXT_JUMP; }
+  [(set_attr "type" "branch")])
+
+(define_insn "indirect_jump"
+  [(set (pc) (match_operand:SI 0 "register_operand" "r"))]
+  ""
+{ return ISA_TEXT_JUMP_REGISTER; }
+  [(set_attr "type" "branch")])
+
+(define_insn "tablejump"
+  [(set (pc) (match_operand:SI 0 "register_operand" "r"))
+   (use (label_ref (match_operand 1 "" "")))]
+  ""
+{ return ISA_TEXT_JUMP_REGISTER; }
+  [(set_attr "type" "branch")])
+
+;; Calls.
+
+(define_expand "call"
+  [(call (match_operand 0 "") (match_operand 1 ""))]
+  ""
+{
+  isa_expand_call (NULL_RTX, operands[0], operands[1]);
+  DONE;
+})
+
+(define_expand "call_value"
+  [(set (match_operand 0 "")
+	(call (match_operand 1 "") (match_operand 2 "")))]
+  ""
+{
+  isa_expand_call (operands[0], operands[1], operands[2]);
+  DONE;
+})
+
+(define_insn "*call"
+  [(call (mem:SI (match_operand:SI 0 "isa_call_operand" "S,r"))
+	 (match_operand 1 "" ""))
+   (clobber (reg:SI RA_REGNUM))]
+  ""
+{ return which_alternative == 0 ? ISA_TEXT_CALL : ISA_TEXT_CALL_REGISTER; }
+  [(set_attr "type" "call")
+   (set (attr "length") (if_then_else (eq_attr "alternative" "0")
+				      (const_int LENGTH_CALL)
+				      (const_int LENGTH)))])
+
+(define_insn "*call_value"
+  [(set (match_operand 0 "" "")
+	(call (mem:SI (match_operand:SI 1 "isa_call_operand" "S,r"))
+	      (match_operand 2 "" "")))
+   (clobber (reg:SI RA_REGNUM))]
+  ""
+{
+  operands[0] = operands[1];
+  return which_alternative == 0 ? ISA_TEXT_CALL : ISA_TEXT_CALL_REGISTER;
+}
+  [(set_attr "type" "call")
+   (set (attr "length") (if_then_else (eq_attr "alternative" "0")
+				      (const_int LENGTH_CALL)
+				      (const_int LENGTH)))])
+
+(define_expand "prologue"
+  [(const_int 0)]
+  ""
+{
+  isa_expand_prologue ();
+  DONE;
+})
+
+(define_expand "epilogue"
+  [(const_int 0)]
+  ""
+{
+  isa_expand_epilogue (false);
+  DONE;
+})
+
+(define_insn "return"
+  [(return)]
+  "isa_can_use_return_p ()"
+{ return ISA_TEXT_RETURN; }
+  [(set_attr "type" "branch")
+   (set (attr "length") (const_int LENGTH_RETURN))])
+
+(define_insn "simple_return"
+  [(simple_return)]
+  ""
+{ return ISA_TEXT_RETURN; }
+  [(set_attr "type" "branch")
+   (set (attr "length") (const_int LENGTH_RETURN))])
+
+(define_insn "*return_to"
+  [(simple_return)
+   (use (reg:SI RA_REGNUM))]
+  ""
+{ return ISA_TEXT_RETURN; }
+  [(set_attr "type" "branch")
+   (set (attr "length") (const_int LENGTH_RETURN))])
+
+;; To the handler of an exception; the frame goes when it is known.
+(define_expand "eh_return"
+  [(use (match_operand 0 "general_operand"))]
+  ""
+{
+  isa_expand_eh_return (operands[0]);
+  emit_jump_insn (gen_eh_return_internal ());
+  emit_barrier ();
+  DONE;
+})
+
+(define_insn_and_split "eh_return_internal"
+  [(eh_return)]
+  ""
+  "#"
+  "epilogue_completed"
+  [(const_int 0)]
+{
+  isa_expand_epilogue (true);
+  DONE;
+})
+
+;; Nothing moves across it.
+(define_insn "blockage"
+  [(unspec_volatile [(const_int 0)] UNSPECV_BLOCKAGE)]
+  ""
+  ""
+  [(set_attr "length" "0")])
+
+(define_insn "nop"
+  [(const_int 0)]
+  ""
+{ return ISA_TEXT_NOP; })

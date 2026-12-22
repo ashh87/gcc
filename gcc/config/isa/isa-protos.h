@@ -1,0 +1,41 @@
+/* Functions of isa.cc for isa.md and isa.h.
+   Copyright (C) 2026 The authors of the HLS project.
+
+   This file is part of a modified GCC.
+
+   GCC is free software; you can redistribute it and/or modify it
+   under the terms of the GNU General Public License as published
+   by the Free Software Foundation; either version 3, or (at your
+   option) any later version.
+
+   GCC is distributed in the hope that it will be useful, but WITHOUT
+   ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+   or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public
+   License for more details.
+
+   You should have received a copy of the GNU General Public License
+   along with GCC; see the file COPYING3.  If not see
+   <http://www.gnu.org/licenses/>.  */
+
+#ifndef GCC_ISA_PROTOS_H
+#define GCC_ISA_PROTOS_H
+
+extern bool isa_symbolic_p (const_rtx);
+extern void isa_expand_move (machine_mode, rtx, rtx);
+extern void isa_expand_pair (rtx, rtx, rtx);
+extern bool isa_two_p (rtx_insn *);
+extern void isa_split_extend (rtx, rtx, bool);
+extern bool isa_expand_cstore (rtx *);
+extern void isa_expand_cbranch (rtx *);
+extern bool isa_direct_branch_p (rtx_code);
+extern bool isa_branch_p (rtx_code);
+extern const char *isa_output_branch (rtx_insn *, rtx *);
+extern void isa_expand_call (rtx, rtx, rtx);
+extern void isa_expand_prologue (void);
+extern void isa_expand_epilogue (bool);
+extern void isa_expand_eh_return (rtx);
+extern bool isa_can_use_return_p (void);
+extern HOST_WIDE_INT isa_initial_elimination_offset (int, int);
+extern rtx isa_return_addr (int, rtx);
+
+#endif

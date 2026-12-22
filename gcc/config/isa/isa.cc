@@ -1,0 +1,1066 @@
+/* Target `isa`: an instruction set from a description.
+   Copyright (C) 2026 The authors of the HLS project.
+
+   This file is part of a modified GCC.
+
+   GCC is free software; you can redistribute it and/or modify it
+   under the terms of the GNU General Public License as published
+   by the Free Software Foundation; either version 3, or (at your
+   option) any later version.
+
+   GCC is distributed in the hope that it will be useful, but WITHOUT
+   ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+   or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public
+   License for more details.
+
+   You should have received a copy of the GNU General Public License
+   along with GCC; see the file COPYING3.  If not see
+   <http://www.gnu.org/licenses/>.  */
+
+#define IN_TARGET_CODE 1
+
+#include "config.h"
+#include "system.h"
+#include "coretypes.h"
+#include "backend.h"
+#include "target.h"
+#include "rtl.h"
+#include "tree.h"
+#include "stringpool.h"
+#include "attribs.h"
+#include "df.h"
+#include "memmodel.h"
+#include "tm_p.h"
+#include "optabs.h"
+#include "regs.h"
+#include "emit-rtl.h"
+#include "recog.h"
+#include "diagnostic-core.h"
+#include "output.h"
+#include "insn-attr.h"
+#include "alias.h"
+#include "fold-const.h"
+#include "stor-layout.h"
+#include "varasm.h"
+#include "calls.h"
+#include "explow.h"
+#include "expr.h"
+#include "function.h"
+#include "cfgrtl.h"
+#include "builtins.h"
+#include "tm-constrs.h"
+
+/* This file should be included last.  */
+#include "target-def.h"
+
+static machine_function *
+isa_init_machine_status (void)
+{
+  return ggc_cleared_alloc<machine_function> ();
+}
+
+static void
+isa_option_override (void)
+{
+  init_machine_status = isa_init_machine_status;
+  if (flag_pic)
+    {
+      sorry ("position-independent code is not supported for this target");
+      flag_pic = 0;
+    }
+}
+
+/* Constants and addresses.  */
+
+/* An address that the linker knows: a symbol, or some bytes from one.  */
+
+bool
+isa_symbolic_p (const_rtx x)
+{
+  if (GET_CODE (x) == CONST)
+    {
+      x = XEXP (x, 0);
+      if (GET_CODE (x) != PLUS || !CONST_INT_P (XEXP (x, 1)))
+	return false;
+      x = XEXP (x, 0);
+    }
+  return SYMBOL_REF_P (x) || GET_CODE (x) == LABEL_REF;
+}
+
+/* The part of VALUE that an instruction adds after the upper part.  */
+
+static HOST_WIDE_INT
+isa_low_part (HOST_WIDE_INT value)
+{
+  return sext_hwi (value, ISA_LOW_BITS);
+}
+
+/* How many instructions load VALUE.  */
+
+static int
+isa_constant_cost (HOST_WIDE_INT value)
+{
+  rtx x = GEN_INT (value);
+  return satisfies_constraint_I (x) || satisfies_constraint_U (x) ? 1 : 2;
+}
+
+static bool
+isa_legitimate_constant_p (machine_mode mode, rtx x)
+{
+  switch (GET_CODE (x))
+    {
+    case CONST_INT:
+      return true;
+    case CONST_DOUBLE:
+      return mode == SFmode || x == CONST0_RTX (mode);
+    default:
+      return isa_symbolic_p (x);
+    }
+}
+
+/* Instructions make these; they are never better in memory.  */
+
+static bool
+isa_cannot_force_const_mem (machine_mode, rtx x)
+{
+  return CONST_INT_P (x) || GET_CODE (x) == HIGH || isa_symbolic_p (x);
+}
+
+static bool
+isa_base_register_p (const_rtx x, bool strict_p)
+{
+  if (!strict_p && SUBREG_P (x))
+    x = SUBREG_REG (x);
+  if (!REG_P (x))
+    return false;
+  return HARD_REGISTER_P (x) || !strict_p || REGNO_OK_FOR_BASE_P (REGNO (x));
+}
+
+/* A register, one with a number, or one with the lower part of a symbol.  */
+
+static bool
+isa_legitimate_address_p (machine_mode mode, rtx x, bool strict_p,
+			  code_helper = ERROR_MARK)
+{
+  if (isa_base_register_p (x, strict_p))
+    return true;
+  if (GET_CODE (x) == PLUS)
+    {
+      /* The last word must be in reach too.  */
+      HOST_WIDE_INT size
+	= mode == BLKmode || mode == VOIDmode ? 1 : GET_MODE_SIZE (mode);
+      return (isa_base_register_p (XEXP (x, 0), strict_p)
+	      && CONST_INT_P (XEXP (x, 1))
+	      && INTVAL (XEXP (x, 1)) >= ISA_OFFSET_MIN
+	      && INTVAL (XEXP (x, 1)) + size - 1 <= ISA_OFFSET_MAX);
+    }
+  /* The next word may have another upper part.  */
+  return (GET_CODE (x) == LO_SUM
+	  && mode != BLKmode
+	  && GET_MODE_SIZE (mode) <= UNITS_PER_WORD
+	  && isa_base_register_p (XEXP (x, 0), strict_p)
+	  && isa_symbolic_p (XEXP (x, 1)));
+}
+
+/* A register for new values: TEMP once there can be no more pseudos.  */
+
+static rtx
+isa_new_register (rtx temp)
+{
+  return can_create_pseudo_p () ? gen_reg_rtx (Pmode) : temp;
+}
+
+/* X, a symbolic address, as the sum of its two parts.  */
+
+static rtx
+isa_split_symbol (rtx x, rtx temp)
+{
+  rtx high = isa_new_register (temp);
+  emit_insn (gen_rtx_SET (high, gen_rtx_HIGH (Pmode, copy_rtx (x))));
+  return gen_rtx_LO_SUM (Pmode, high, x);
+}
+
+static rtx
+isa_legitimize_address (rtx x, rtx, machine_mode mode)
+{
+  if (isa_symbolic_p (x))
+    {
+      x = isa_split_symbol (x, NULL_RTX);
+      return isa_legitimate_address_p (mode, x, false) ? x : force_reg (Pmode, x);
+    }
+  if (GET_CODE (x) == PLUS && CONST_INT_P (XEXP (x, 1)))
+    {
+      HOST_WIDE_INT offset = INTVAL (XEXP (x, 1)), low = isa_low_part (offset);
+      if (!IN_RANGE (low, ISA_OFFSET_MIN, ISA_OFFSET_MAX - 16))
+	low = 0;
+      rtx base = force_reg (Pmode, XEXP (x, 0));
+      if (offset != low)
+	{
+	  rtx high = force_reg (Pmode, gen_int_mode (offset - low, Pmode));
+	  base = force_reg (Pmode, gen_rtx_PLUS (Pmode, base, high));
+	}
+      return plus_constant (Pmode, base, low);
+    }
+  return x;
+}
+
+/* The same for frame offsets, during register allocation.  */
+
+static bool
+isa_legitimize_address_displacement (rtx *high, rtx *low, poly_int64 poly_offset,
+				     machine_mode)
+{
+  HOST_WIDE_INT offset = poly_offset.to_constant (), rest = isa_low_part (offset);
+  if (!IN_RANGE (rest, ISA_OFFSET_MIN, ISA_OFFSET_MAX - 16))
+    rest = 0;
+  *low = GEN_INT (rest);
+  *high = gen_int_mode (offset - rest, Pmode);
+  return true;
+}
+
+/* Moves and small operations.  */
+
+void
+isa_expand_move (machine_mode mode, rtx to, rtx from)
+{
+  if (!register_operand (to, mode) && !reg_or_0_operand (from, mode))
+    from = force_reg (mode, from);
+
+  if (mode != SImode && CONSTANT_P (from) && !isa_move_operand (from, mode))
+    {
+      /* Its bits, as a number.  */
+      if (mode == SFmode)
+	from = simplify_gen_subreg (SImode, from, SFmode, 0);
+      gcc_assert (from && CONST_INT_P (from));
+      to = gen_lowpart (SImode, to);
+      mode = SImode;
+    }
+
+  if (mode == SImode && CONST_INT_P (from) && !isa_move_operand (from, mode))
+    {
+      HOST_WIDE_INT low = isa_low_part (INTVAL (from));
+      rtx high = isa_new_register (to);
+      emit_insn (gen_rtx_SET (high, gen_int_mode (INTVAL (from) - low, SImode)));
+      rtx_insn *insn = emit_insn (gen_addsi3 (to, high, GEN_INT (low)));
+      set_unique_reg_note (insn, REG_EQUAL, from);
+      return;
+    }
+  if (mode == SImode && isa_symbolic_p (from))
+    from = isa_split_symbol (from, to);
+  emit_insn (gen_rtx_SET (to, from));
+}
+
+/* TO, of two registers, is LOW and HIGH.  */
+
+void
+isa_expand_pair (rtx to, rtx low, rtx high)
+{
+  emit_clobber (to);
+  emit_move_insn (gen_lowpart (SImode, to), low);
+  emit_move_insn (gen_highpart (SImode, to), high);
+}
+
+/* Emit TO = FROM if that is one instruction.  */
+
+static bool
+isa_try_set (rtx to, rtx from)
+{
+  start_sequence ();
+  rtx_insn *insn = emit_insn (gen_rtx_SET (to, from));
+  bool ok = recog_memoized (insn) >= 0;
+  rtx_insn *seq = end_sequence ();
+  if (ok)
+    emit_insn (seq);
+  return ok;
+}
+
+/* INSN is one of those that become two, and not an instruction like it.  */
+
+bool
+isa_two_p (rtx_insn *insn)
+{
+  return recog_memoized (insn) >= 0 && get_attr_type (insn) == TYPE_TWO;
+}
+
+/* TO = FROM, a QImode or HImode register, extended by shifts.  */
+
+void
+isa_split_extend (rtx to, rtx from, bool is_unsigned)
+{
+  rtx up = GEN_INT (GET_MODE (from) == QImode ? 24 : 16);
+  emit_insn (gen_ashlsi3 (to, gen_lowpart (SImode, from), up));
+  emit_insn (is_unsigned ? gen_lshrsi3 (to, to, up)
+			 : gen_ashrsi3 (to, to, up));
+}
+
+/* Comparisons.  */
+
+/* TO = A CODE B ? 1 : 0 in one instruction, maybe with the sides exchanged.  */
+
+static bool
+isa_try_compare (rtx to, rtx_code code, rtx a, rtx b)
+{
+  if (isa_try_set (to, gen_rtx_fmt_ee (code, SImode, a, b)))
+    return true;
+  rtx in = register_operand (b, SImode) ? b : force_reg (SImode, b);
+  return (isa_try_set (to, gen_rtx_fmt_ee (code, SImode, a, in))
+	  || isa_try_set (to, gen_rtx_fmt_ee (swap_condition (code), SImode,
+					      in, a)));
+}
+
+/* The same in two or three; with branches if this returns false.  */
+
+bool
+isa_expand_cstore (rtx *operands)
+{
+  rtx to = operands[0], a = operands[2], b = operands[3];
+  rtx_code code = GET_CODE (operands[1]);
+
+  /* x <= 5 is x < 6.  */
+  if (CONST_INT_P (b))
+    {
+      HOST_WIDE_INT next = trunc_int_for_mode (INTVAL (b) + 1, SImode);
+      rtx_code strict = code == LE || code == GT ? LT : LTU;
+      if (code == LE || code == GT
+	  ? next > INTVAL (b)
+	  : (code == LEU || code == GTU) && next != 0)
+	{
+	  b = GEN_INT (next);
+	  code = code == LE || code == LEU ? strict : reverse_condition (strict);
+	}
+    }
+
+  if ((code == EQ || code == NE) && b != const0_rtx)
+    {
+      if (!isa_try_compare (to, code, a, b))
+	{
+	  a = expand_binop (SImode, xor_optab, a, b, NULL_RTX, 1, OPTAB_WIDEN);
+	  b = const0_rtx;
+	}
+      else
+	return true;
+    }
+  if (isa_try_compare (to, code, a, b))
+    return true;
+  rtx opposite = gen_reg_rtx (SImode);
+  if (!isa_try_compare (opposite, reverse_condition (code), a, b))
+    return false;
+  rtx one = expand_binop (SImode, xor_optab, opposite, const1_rtx, to, 1,
+			  OPTAB_WIDEN);
+  if (one != to)
+    emit_move_insn (to, one);
+  return true;
+}
+
+static const struct
+{
+  rtx_code code;
+  const char *text;
+} isa_branches[] = { ISA_BRANCHES };
+
+static const char *
+isa_branch_text (rtx_code code)
+{
+  for (auto &branch : isa_branches)
+    if (branch.code == code)
+      return branch.text;
+  return NULL;
+}
+
+bool
+isa_direct_branch_p (rtx_code code)
+{
+  return isa_branch_text (code) != NULL;
+}
+
+/* Whether a branch for CODE can be written, if need be with the opposite one
+   around a jump.  */
+
+bool
+isa_branch_p (rtx_code code)
+{
+  return isa_branch_text (code) || isa_branch_text (reverse_condition (code));
+}
+
+/* Make the comparison in OPERANDS one that has a branch.  */
+
+void
+isa_expand_cbranch (rtx *operands)
+{
+  rtx_code code = GET_CODE (operands[0]);
+  rtx a = operands[1], b = operands[2];
+  if (!reg_or_0_operand (b, SImode))
+    b = force_reg (SImode, b);
+  if (!isa_branch_text (code) && isa_branch_text (swap_condition (code)))
+    {
+      std::swap (a, b);
+      code = swap_condition (code);
+    }
+  else if (!isa_branch_p (code))
+    {
+      rtx swapped = gen_reg_rtx (SImode);
+      rtx all[] = { swapped, gen_rtx_fmt_ee (code, SImode, a, b), a, b };
+      if (!isa_expand_cstore (all))
+	sorry ("this instruction set cannot compare for %qs",
+	       GET_RTX_NAME (code));
+      a = swapped;
+      b = force_reg (SImode, const0_rtx);
+      if (ISA_ZERO >= 0)
+	b = const0_rtx;
+      code = NE;
+    }
+  operands[0] = gen_rtx_fmt_ee (code, VOIDmode, a, b);
+  operands[1] = a;
+  operands[2] = b;
+}
+
+const char *
+isa_output_branch (rtx_insn *insn, rtx *operands)
+{
+  rtx_code code = GET_CODE (operands[0]);
+  const char *direct = isa_branch_text (code);
+  if (direct && get_attr_length (insn) == ISA_BYTES)
+    return direct;
+
+  auto place = [] (rtx_code_label *label)
+    {
+      targetm.asm_out.internal_label (asm_out_file, "L",
+				      CODE_LABEL_NUMBER (label));
+    };
+  rtx to = operands[3];
+  rtx_code_label *around = gen_label_rtx ();
+  const char *opposite = isa_branch_text (reverse_condition (code));
+  if (opposite)
+    {
+      operands[3] = around;
+      output_asm_insn (opposite, operands);
+    }
+  else
+    {
+      /* To a jump that the other case jumps around.  */
+      rtx_code_label *taken = gen_label_rtx ();
+      operands[3] = taken;
+      output_asm_insn (direct, operands);
+      rtx past = around;
+      output_asm_insn (ISA_TEXT_JUMP, &past);
+      place (taken);
+    }
+  output_asm_insn (ISA_TEXT_JUMP, &to);
+  place (around);
+  return "";
+}
+
+/* Costs.  */
+
+static bool
+isa_rtx_costs (rtx x, machine_mode mode, int outer_code, int, int *total,
+	       bool speed)
+{
+  switch (GET_CODE (x))
+    {
+    case CONST_INT:
+      if (outer_code == SET)
+	*total = COSTS_N_INSNS (isa_constant_cost (INTVAL (x)));
+      else if (satisfies_constraint_K (x))
+	*total = 0;
+      else
+	*total = COSTS_N_INSNS (isa_constant_cost (INTVAL (x)));
+      return true;
+    case SYMBOL_REF:
+    case LABEL_REF:
+    case CONST:
+      *total = COSTS_N_INSNS (2);
+      return true;
+    case MULT:
+      if (optab_handler (smul_optab, SImode) == CODE_FOR_nothing)
+	*total = COSTS_N_INSNS (speed ? 30 : 4);
+      else
+	*total = COSTS_N_INSNS (speed ? 4 : 1);
+      if (GET_MODE_SIZE (mode) > UNITS_PER_WORD)
+	*total *= 3;
+      return false;
+    case DIV:
+    case UDIV:
+    case MOD:
+    case UMOD:
+      *total = COSTS_N_INSNS (speed ? 30 : 4);
+      return false;
+    default:
+      return false;
+    }
+}
+
+/* What one instruction does costs one, however much it is: fused operations
+   are why there are descriptions.  */
+
+static int
+isa_insn_cost (rtx_insn *insn, bool speed)
+{
+  if (recog_memoized (insn) < 0)
+    return pattern_cost (PATTERN (insn), speed);
+  switch (get_attr_type (insn))
+    {
+    case TYPE_MUL:
+      return COSTS_N_INSNS (speed ? 4 : 1);
+    case TYPE_DIV:
+      return COSTS_N_INSNS (speed ? 30 : 1);
+    case TYPE_LOAD:
+      return COSTS_N_INSNS (speed ? 2 : 1);
+    case TYPE_TWO:
+      return COSTS_N_INSNS (2);
+    case TYPE_MANY:
+      return pattern_cost (PATTERN (insn), speed);
+    default:
+      return COSTS_N_INSNS (1);
+    }
+}
+
+/* Calls.  An argument takes registers while there are some, and may go on on
+   the stack; what is larger than two registers goes by its address.  */
+
+static int
+isa_words (const function_arg_info &arg)
+{
+  return CEIL (arg.promoted_size_in_bytes (), UNITS_PER_WORD);
+}
+
+static unsigned int
+isa_function_arg_boundary (machine_mode mode, const_tree type)
+{
+  unsigned int align = type ? TYPE_ALIGN (AGGREGATE_TYPE_P (type)
+					  ? type : TYPE_MAIN_VARIANT (type))
+			    : GET_MODE_ALIGNMENT (mode);
+  return MIN (STACK_BOUNDARY, MAX (PARM_BOUNDARY, align));
+}
+
+/* The first register for ARG.  Where va_arg reads, a pair starts at an even
+   one.  */
+
+static int
+isa_first_word (cumulative_args_t cum, const function_arg_info &arg)
+{
+  int words = get_cumulative_args (cum)->words;
+  if (!arg.named
+      && isa_function_arg_boundary (arg.mode, arg.type) > BITS_PER_WORD)
+    words = ROUND_UP (words, 2);
+  return MIN (words, ISA_ARGUMENTS);
+}
+
+static rtx
+isa_function_arg (cumulative_args_t cum, const function_arg_info &arg)
+{
+  if (arg.end_marker_p () || isa_words (arg) == 0)
+    return NULL_RTX;
+  int first = isa_first_word (cum, arg);
+  if (first == ISA_ARGUMENTS)
+    return NULL_RTX;
+  return gen_rtx_REG (arg.mode, ISA_FIRST_ARGUMENT + first);
+}
+
+static void
+isa_function_arg_advance (cumulative_args_t cum, const function_arg_info &arg)
+{
+  get_cumulative_args (cum)->words
+    = MIN (isa_first_word (cum, arg) + isa_words (arg), ISA_ARGUMENTS);
+}
+
+static int
+isa_arg_partial_bytes (cumulative_args_t cum, const function_arg_info &arg)
+{
+  int left = ISA_ARGUMENTS - isa_first_word (cum, arg);
+  return left && isa_words (arg) > left ? left * UNITS_PER_WORD : 0;
+}
+
+static bool
+isa_pass_by_reference (cumulative_args_t, const function_arg_info &arg)
+{
+  return !IN_RANGE (arg.type_size_in_bytes (), 0, 2 * UNITS_PER_WORD);
+}
+
+static bool
+isa_return_in_memory (const_tree type, const_tree)
+{
+  return !IN_RANGE (int_size_in_bytes (type), 0, ISA_RESULTS * UNITS_PER_WORD);
+}
+
+static rtx
+isa_function_value (const_tree type, const_tree function, bool)
+{
+  int is_unsigned = TYPE_UNSIGNED (type);
+  machine_mode mode
+    = promote_function_mode (type, TYPE_MODE (type), &is_unsigned,
+			     function, 1);
+  return gen_rtx_REG (mode, ISA_FIRST_RESULT);
+}
+
+static rtx
+isa_libcall_value (machine_mode mode, const_rtx)
+{
+  return gen_rtx_REG (mode, ISA_FIRST_RESULT);
+}
+
+static bool
+isa_function_value_regno_p (const unsigned int regno)
+{
+  return regno == ISA_FIRST_RESULT;
+}
+
+/* Save what is left of the registers just below the arguments on the stack:
+   va_arg then sees one row of words.  */
+
+static void
+isa_setup_incoming_varargs (cumulative_args_t cum, const function_arg_info &arg,
+			    int *, int no_rtl)
+{
+  CUMULATIVE_ARGS next = *get_cumulative_args (cum);
+  if (!TYPE_NO_NAMED_ARGS_STDARG_P (TREE_TYPE (current_function_decl))
+      || arg.type != NULL_TREE)
+    isa_function_arg_advance (pack_cumulative_args (&next), arg);
+  int left = ISA_ARGUMENTS - next.words;
+  if (!no_rtl && left > 0)
+    {
+      rtx at = plus_constant (Pmode, virtual_incoming_args_rtx,
+			      -left * UNITS_PER_WORD);
+      rtx mem = gen_frame_mem (BLKmode, at);
+      set_mem_alias_set (mem, get_varargs_alias_set ());
+      move_block_from_reg (ISA_FIRST_ARGUMENT + next.words, mem, left);
+    }
+  cfun->machine->varargs_size = left * UNITS_PER_WORD;
+}
+
+static void
+isa_va_start (tree valist, rtx next)
+{
+  next = plus_constant (Pmode, next, -cfun->machine->varargs_size);
+  std_expand_builtin_va_start (valist, next);
+}
+
+void
+isa_expand_call (rtx result, rtx function, rtx size)
+{
+  rtx to = XEXP (function, 0);
+  if (!isa_call_operand (to, Pmode))
+    to = force_reg (Pmode, to);
+  rtx call = gen_rtx_CALL (VOIDmode, gen_rtx_MEM (SImode, to), size);
+  if (result)
+    call = gen_rtx_SET (result, call);
+  rtx link = gen_rtx_CLOBBER (VOIDmode, gen_rtx_REG (Pmode, ISA_RETURN_ADDRESS));
+  emit_call_insn (gen_rtx_PARALLEL (VOIDmode, gen_rtvec (2, call, link)));
+}
+
+/* The frame; isa.h has a picture.  */
+
+struct isa_frame
+{
+  HOST_WIDE_INT locals;	/* with arguments for others: below what is saved */
+  HOST_WIDE_INT saved;
+  HOST_WIDE_INT above;	/* registers that held arguments */
+  HOST_WIDE_INT total () const { return locals + saved + above; }
+};
+
+static HOST_WIDE_INT
+isa_stack_align (HOST_WIDE_INT size)
+{
+  return ROUND_UP (size, STACK_BOUNDARY / BITS_PER_UNIT);
+}
+
+static bool
+isa_eh_data_p (int regno)
+{
+  return (crtl->calls_eh_return
+	  && IN_RANGE (regno, ISA_FIRST_ARGUMENT, ISA_FIRST_ARGUMENT + 3));
+}
+
+static bool
+isa_saved_p (int regno)
+{
+  if (isa_eh_data_p (regno))
+    return true;
+  if (regno == HARD_FRAME_POINTER_REGNUM && frame_pointer_needed)
+    return true;
+  if (regno == ISA_RETURN_ADDRESS)
+    return df_regs_ever_live_p (regno) || crtl->calls_eh_return;
+  return (df_regs_ever_live_p (regno)
+	  && !fixed_regs[regno]
+	  && !call_used_or_fixed_reg_p (regno));
+}
+
+static isa_frame
+isa_compute_frame (void)
+{
+  isa_frame f;
+  f.locals = (isa_stack_align (crtl->outgoing_args_size)
+	      + isa_stack_align (get_frame_size ()));
+  int count = 0;
+  for (int regno = 0; regno < ISA_REGISTERS; regno++)
+    count += isa_saved_p (regno);
+  f.saved = isa_stack_align (count * UNITS_PER_WORD);
+  f.above = isa_stack_align (cfun->machine->varargs_size
+			     + crtl->args.pretend_args_size);
+  return f;
+}
+
+HOST_WIDE_INT
+isa_initial_elimination_offset (int from, int to)
+{
+  isa_frame f = isa_compute_frame ();
+  HOST_WIDE_INT offset = (from == FRAME_POINTER_REGNUM
+			  ? f.locals
+			  : f.total () - crtl->args.pretend_args_size);
+  return to == STACK_POINTER_REGNUM ? offset : offset - f.locals - f.saved;
+}
+
+rtx
+isa_return_addr (int count, rtx)
+{
+  return count ? const0_rtx : get_hard_reg_initial_val (Pmode, ISA_RETURN_ADDRESS);
+}
+
+/* Add BYTES to the stack pointer.  */
+
+static void
+isa_adjust_stack (HOST_WIDE_INT bytes, bool is_related)
+{
+  if (!bytes)
+    return;
+  rtx by = GEN_INT (bytes);
+  if (!satisfies_constraint_K (by))
+    {
+      by = gen_rtx_REG (Pmode, ISA_TEMPORARY);
+      emit_move_insn (by, GEN_INT (bytes));
+    }
+  rtx_insn *insn
+    = emit_insn (gen_addsi3 (stack_pointer_rtx, stack_pointer_rtx, by));
+  if (is_related)
+    {
+      RTX_FRAME_RELATED_P (insn) = 1;
+      add_reg_note (insn, REG_CFA_ADJUST_CFA,
+		    gen_rtx_SET (stack_pointer_rtx,
+				 plus_constant (Pmode, stack_pointer_rtx,
+						bytes)));
+    }
+}
+
+/* Save the registers, or load them again; they end at sp + TOP.  The return
+   address is the last, where isa_expand_eh_return can find it.  */
+
+static void
+isa_move_saved (HOST_WIDE_INT top, bool is_save, bool with_eh_data)
+{
+  for (int i = -1; i < ISA_REGISTERS; i++)
+    if (i != ISA_RETURN_ADDRESS
+	&& isa_saved_p (i < 0 ? ISA_RETURN_ADDRESS : i))
+      {
+	int regno = i < 0 ? ISA_RETURN_ADDRESS : i;
+	top -= UNITS_PER_WORD;
+	if (isa_eh_data_p (regno) && !with_eh_data)
+	  continue;
+	rtx reg = gen_rtx_REG (Pmode, regno);
+	rtx mem = gen_frame_mem (Pmode, plus_constant (Pmode, stack_pointer_rtx,
+						       top));
+	rtx_insn *insn = is_save ? emit_move_insn (mem, reg)
+				 : emit_move_insn (reg, mem);
+	if (is_save)
+	  RTX_FRAME_RELATED_P (insn) = 1;
+      }
+}
+
+/* A frame that one instruction makes is made at once; else first the part with
+   the saved registers, so that their offsets are small.  */
+
+static HOST_WIDE_INT
+isa_first_step (const isa_frame &f)
+{
+  bool is_small = (-f.total () >= ISA_ADD_MIN && f.total () <= ISA_ADD_MAX
+		   && f.total () <= ISA_OFFSET_MAX);
+  return is_small ? f.total () : f.saved + f.above;
+}
+
+void
+isa_expand_prologue (void)
+{
+  isa_frame f = isa_compute_frame ();
+  if (flag_stack_usage_info)
+    current_function_static_stack_size = f.total ();
+  HOST_WIDE_INT first = isa_first_step (f);
+  isa_adjust_stack (-first, true);
+  isa_move_saved (first - f.above, true, true);
+  if (frame_pointer_needed)
+    {
+      rtx_insn *insn
+	= emit_insn (gen_addsi3 (hard_frame_pointer_rtx, stack_pointer_rtx,
+				 GEN_INT (first - f.above)));
+      RTX_FRAME_RELATED_P (insn) = 1;
+    }
+  isa_adjust_stack (first - f.total (), !frame_pointer_needed);
+  if (f.total () || frame_pointer_needed)
+    emit_insn (gen_blockage ());
+}
+
+/* Nothing here tells the debugger: in these few instructions it sees the frame
+   as it was before them.  */
+
+void
+isa_expand_epilogue (bool is_eh_return)
+{
+  isa_frame f = isa_compute_frame ();
+  HOST_WIDE_INT first = isa_first_step (f);
+  if (f.total () || frame_pointer_needed)
+    emit_insn (gen_blockage ());
+  if (cfun->calls_alloca)
+    emit_insn (gen_addsi3 (stack_pointer_rtx, hard_frame_pointer_rtx,
+			   GEN_INT (f.above - first)));
+  else
+    isa_adjust_stack (f.total () - first, false);
+  isa_move_saved (first - f.above, false, is_eh_return);
+  if (f.total ())
+    emit_insn (gen_blockage ());
+  isa_adjust_stack (first, false);
+  if (is_eh_return)
+    emit_insn (gen_addsi3 (stack_pointer_rtx, stack_pointer_rtx,
+			   EH_RETURN_STACKADJ_RTX));
+  rtx back = gen_rtx_USE (VOIDmode, gen_rtx_REG (Pmode, ISA_RETURN_ADDRESS));
+  emit_jump_insn (gen_rtx_PARALLEL (VOIDmode,
+				    gen_rtvec (2, simple_return_rtx, back)));
+}
+
+/* Return to HANDLER, instead of to where this function was called.  */
+
+void
+isa_expand_eh_return (rtx handler)
+{
+  HOST_WIDE_INT above = isa_stack_align (cfun->machine->varargs_size);
+  rtx mem = gen_frame_mem (Pmode, plus_constant (Pmode, arg_pointer_rtx,
+						 -above - UNITS_PER_WORD));
+  /* Nothing here seems to read it.  */
+  MEM_VOLATILE_P (mem) = true;
+  emit_move_insn (mem, handler);
+}
+
+bool
+isa_can_use_return_p (void)
+{
+  return (reload_completed && !frame_pointer_needed
+	  && isa_compute_frame ().total () == 0);
+}
+
+/* Text.  */
+
+/* The base and the offset of ADDRESS.  */
+
+static void
+isa_split_address (rtx address, rtx *base, rtx *offset)
+{
+  *base = address;
+  *offset = const0_rtx;
+  if (GET_CODE (address) == PLUS || GET_CODE (address) == LO_SUM)
+    {
+      *base = XEXP (address, 0);
+      *offset = XEXP (address, 1);
+    }
+}
+
+static void
+isa_print_relocated (FILE *file, const char *relocation, rtx x)
+{
+  fprintf (file, "%%%s(", relocation);
+  output_addr_const (file, x);
+  fputc (')', file);
+}
+
+static void
+isa_print_offset (FILE *file, rtx address)
+{
+  rtx base, offset;
+  isa_split_address (address, &base, &offset);
+  if (GET_CODE (address) == LO_SUM)
+    isa_print_relocated (file, ISA_RELOCATION_LOW, offset);
+  else
+    output_addr_const (file, offset);
+}
+
+static void
+isa_print_base (FILE *file, rtx address)
+{
+  rtx base, offset;
+  isa_split_address (address, &base, &offset);
+  fputs (reg_names[REGNO (base)], file);
+}
+
+static void
+isa_print_operand_address (FILE *file, machine_mode, rtx address)
+{
+  if (CONSTANT_P (address))
+    {
+      output_addr_const (file, address);
+      return;
+    }
+  for (const char *c = ISA_ADDRESS; *c; c++)
+    if (*c == 'O')
+      isa_print_offset (file, address);
+    else if (*c == 'A')
+      isa_print_base (file, address);
+    else
+      fputc (*c, file);
+}
+
+/* After %, for operand X:
+   z  a register, or the one that reads as 0
+   O  the offset of an address in memory
+   A  its register
+   h  the upper part of a symbol's address
+   L  the rest of it
+   U  a number, as the instruction for upper parts shows it  */
+
+static void
+isa_print_operand (FILE *file, rtx x, int code)
+{
+  switch (code)
+    {
+    case 'z':
+      if (x == CONST0_RTX (GET_MODE (x)) && ISA_ZERO >= 0)
+	{
+	  fputs (reg_names[ISA_ZERO], file);
+	  return;
+	}
+      break;
+    case 'O':
+    case 'A':
+      if (!MEM_P (x))
+	output_operand_lossage ("%%%c needs an operand in memory", code);
+      else if (code == 'O')
+	isa_print_offset (file, XEXP (x, 0));
+      else
+	isa_print_base (file, XEXP (x, 0));
+      return;
+    case 'h':
+      isa_print_relocated (file, ISA_RELOCATION_HIGH, x);
+      return;
+    case 'L':
+      isa_print_relocated (file, ISA_RELOCATION_LOW, x);
+      return;
+    case 'U':
+      fprintf (file, HOST_WIDE_INT_PRINT_DEC,
+	       (UINTVAL (x) & 0xffffffff) >> ISA_UPPER_SHIFT);
+      return;
+    case 0:
+      break;
+    default:
+      output_operand_lossage ("invalid %%%c", code);
+      return;
+    }
+  if (REG_P (x))
+    fputs (reg_names[REGNO (x)], file);
+  else if (MEM_P (x))
+    output_address (GET_MODE (x), XEXP (x, 0));
+  else if (CONST_DOUBLE_P (x) && x == CONST0_RTX (GET_MODE (x)))
+    fputc ('0', file);
+  else
+    output_addr_const (file, x);
+}
+
+/* Registers.  */
+
+static bool
+isa_modes_tieable_p (machine_mode, machine_mode)
+{
+  return true;
+}
+
+/* The two that are gone in the end hold addresses only.  */
+
+static bool
+isa_hard_regno_mode_ok (unsigned int regno, machine_mode mode)
+{
+  if (regno >= ISA_REGISTERS)
+    return mode == Pmode;
+  return regno + hard_regno_nregs (regno, mode) <= ISA_REGISTERS;
+}
+
+static unsigned char
+isa_class_max_nregs (reg_class_t, machine_mode mode)
+{
+  return CEIL (GET_MODE_SIZE (mode), UNITS_PER_WORD);
+}
+
+/* long double has 128 bits, as in the ABI of RISC-V.  */
+
+static machine_mode
+isa_c_mode_for_floating_type (enum tree_index ti)
+{
+  return ti == TI_LONG_DOUBLE_TYPE ? TFmode : default_mode_for_floating_type (ti);
+}
+
+#undef TARGET_OPTION_OVERRIDE
+#define TARGET_OPTION_OVERRIDE isa_option_override
+#undef TARGET_LEGITIMATE_CONSTANT_P
+#define TARGET_LEGITIMATE_CONSTANT_P isa_legitimate_constant_p
+#undef TARGET_CANNOT_FORCE_CONST_MEM
+#define TARGET_CANNOT_FORCE_CONST_MEM isa_cannot_force_const_mem
+#undef TARGET_LEGITIMATE_ADDRESS_P
+#define TARGET_LEGITIMATE_ADDRESS_P isa_legitimate_address_p
+#undef TARGET_LEGITIMIZE_ADDRESS
+#define TARGET_LEGITIMIZE_ADDRESS isa_legitimize_address
+#undef TARGET_LEGITIMIZE_ADDRESS_DISPLACEMENT
+#define TARGET_LEGITIMIZE_ADDRESS_DISPLACEMENT \
+  isa_legitimize_address_displacement
+#undef TARGET_RTX_COSTS
+#define TARGET_RTX_COSTS isa_rtx_costs
+/* Variables near each other, by the address of one: at offsets of a load, and
+   with room for those within a variable.  */
+#undef TARGET_MIN_ANCHOR_OFFSET
+#define TARGET_MIN_ANCHOR_OFFSET (ISA_OFFSET_MIN / 2)
+#undef TARGET_MAX_ANCHOR_OFFSET
+#define TARGET_MAX_ANCHOR_OFFSET (ISA_OFFSET_MAX / 2)
+#undef TARGET_INSN_COST
+#define TARGET_INSN_COST isa_insn_cost
+#undef TARGET_ADDRESS_COST
+#define TARGET_ADDRESS_COST hook_int_rtx_mode_as_bool_0
+#undef TARGET_FUNCTION_ARG
+#define TARGET_FUNCTION_ARG isa_function_arg
+#undef TARGET_FUNCTION_ARG_ADVANCE
+#define TARGET_FUNCTION_ARG_ADVANCE isa_function_arg_advance
+#undef TARGET_FUNCTION_ARG_BOUNDARY
+#define TARGET_FUNCTION_ARG_BOUNDARY isa_function_arg_boundary
+#undef TARGET_ARG_PARTIAL_BYTES
+#define TARGET_ARG_PARTIAL_BYTES isa_arg_partial_bytes
+#undef TARGET_PASS_BY_REFERENCE
+#define TARGET_PASS_BY_REFERENCE isa_pass_by_reference
+#undef TARGET_RETURN_IN_MEMORY
+#define TARGET_RETURN_IN_MEMORY isa_return_in_memory
+#undef TARGET_FUNCTION_VALUE
+#define TARGET_FUNCTION_VALUE isa_function_value
+#undef TARGET_LIBCALL_VALUE
+#define TARGET_LIBCALL_VALUE isa_libcall_value
+#undef TARGET_FUNCTION_VALUE_REGNO_P
+#define TARGET_FUNCTION_VALUE_REGNO_P isa_function_value_regno_p
+#undef TARGET_PROMOTE_FUNCTION_MODE
+#define TARGET_PROMOTE_FUNCTION_MODE default_promote_function_mode_always_promote
+#undef TARGET_SETUP_INCOMING_VARARGS
+#define TARGET_SETUP_INCOMING_VARARGS isa_setup_incoming_varargs
+#undef TARGET_EXPAND_BUILTIN_VA_START
+#define TARGET_EXPAND_BUILTIN_VA_START isa_va_start
+#undef TARGET_STRICT_ARGUMENT_NAMING
+#define TARGET_STRICT_ARGUMENT_NAMING hook_bool_CUMULATIVE_ARGS_true
+#undef TARGET_PRINT_OPERAND
+#define TARGET_PRINT_OPERAND isa_print_operand
+#undef TARGET_PRINT_OPERAND_ADDRESS
+#define TARGET_PRINT_OPERAND_ADDRESS isa_print_operand_address
+#undef TARGET_MODES_TIEABLE_P
+#define TARGET_MODES_TIEABLE_P isa_modes_tieable_p
+#undef TARGET_HARD_REGNO_MODE_OK
+#define TARGET_HARD_REGNO_MODE_OK isa_hard_regno_mode_ok
+#undef TARGET_CLASS_MAX_NREGS
+#define TARGET_CLASS_MAX_NREGS isa_class_max_nregs
+#undef TARGET_C_MODE_FOR_FLOATING_TYPE
+#define TARGET_C_MODE_FOR_FLOATING_TYPE isa_c_mode_for_floating_type
+#undef TARGET_CONSTANT_ALIGNMENT
+#define TARGET_CONSTANT_ALIGNMENT constant_alignment_word_strings
+#undef TARGET_ASM_ALIGNED_HI_OP
+#define TARGET_ASM_ALIGNED_HI_OP "\t.2byte\t"
+#undef TARGET_ASM_ALIGNED_SI_OP
+#define TARGET_ASM_ALIGNED_SI_OP "\t.4byte\t"
+#undef TARGET_ASM_ALIGNED_DI_OP
+#define TARGET_ASM_ALIGNED_DI_OP "\t.8byte\t"
+
+struct gcc_target targetm = TARGET_INITIALIZER;

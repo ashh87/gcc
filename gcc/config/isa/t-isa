@@ -1,0 +1,34 @@
+# Target `isa`: an instruction set read from two files that hls-isa wrote.
+# Copyright (C) 2026 The authors of the HLS project.
+#
+# This file is part of a modified GCC.
+#
+# GCC is free software; you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published
+# by the Free Software Foundation; either version 3, or (at your
+# option) any later version.
+#
+# GCC is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+# or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public
+# License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with GCC; see the file COPYING3.  If not see
+# <http://www.gnu.org/licenses/>.
+
+# --with-isa=<directory>: where they are.
+ISA_DIR = $(TM_MULTILIB_CONFIG)
+
+# Patterns first: isa.md uses their constraints.
+md_file = $(srcdir)/common.md $(ISA_DIR)/isa-insns.md $(srcdir)/config/isa/isa.md
+
+# libgcc looks for it here too.
+isa-set.h: s-isa-set; @true
+s-isa-set: $(ISA_DIR)/isa-set.h
+	cp $< tmp-isa-set.h
+	$(SHELL) $(srcdir)/../move-if-change tmp-isa-set.h isa-set.h
+	$(STAMP) s-isa-set
+
+# tm.h includes it.
+GTM_H += isa-set.h
