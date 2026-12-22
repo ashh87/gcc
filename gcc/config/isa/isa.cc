@@ -716,6 +716,21 @@ isa_return_addr (int count, rtx)
   return count ? const0_rtx : get_hard_reg_initial_val (Pmode, ISA_RETURN_ADDRESS);
 }
 
+/* How many registers setjmp keeps: what a function must, the stack pointer and
+   the return address.  A C library takes the size of jmp_buf from it.  */
+
+int
+isa_saved_registers (void)
+{
+  static const char call_used[] = { ISA_CALL_USED };
+  int count = 0;
+
+  for (int i = 0; i < ISA_REGISTERS; i++)
+    count += (!call_used[i] || i == ISA_STACK_POINTER
+	      || i == ISA_RETURN_ADDRESS);
+  return count;
+}
+
 /* Add BYTES to the stack pointer.  */
 
 static void

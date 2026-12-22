@@ -32,12 +32,15 @@
     {						\
       builtin_define ("__isa__");		\
       builtin_define ("__isa_" ISA_NAME);	\
+      builtin_define_with_int_value		\
+	("__isa_saved_registers__",		\
+	 isa_saved_registers ());		\
       builtin_assert ("cpu=isa");		\
       builtin_assert ("machine=isa");		\
     }						\
   while (0)
 
-/* There is no C library yet; one would bring crt0.o.  */
+/* Of no C library in particular: `--specs' of one says more.  */
 #undef STARTFILE_SPEC
 #define STARTFILE_SPEC "%{!nostartfiles:crt0%O%s}"
 #undef ENDFILE_SPEC

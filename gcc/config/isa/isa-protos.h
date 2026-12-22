@@ -33,6 +33,7 @@ extern const char *isa_output_branch (rtx_insn *, rtx *);
 extern void isa_expand_call (rtx, rtx, rtx);
 extern void isa_expand_prologue (void);
 extern void isa_expand_epilogue (bool);
+extern int isa_saved_registers (void);
 extern void isa_expand_eh_return (rtx);
 extern bool isa_can_use_return_p (void);
 extern HOST_WIDE_INT isa_initial_elimination_offset (int, int);
