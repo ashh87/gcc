@@ -35,6 +35,9 @@
       builtin_define_with_int_value		\
 	("__isa_saved_registers__",		\
 	 isa_saved_registers ());		\
+      if (ISA_THREAD_POINTER >= 0)		\
+	builtin_define_with_int_value		\
+	  ("__isa_thread_pointer__", ISA_THREAD_POINTER); \
       builtin_assert ("cpu=isa");		\
       builtin_assert ("machine=isa");		\
     }						\

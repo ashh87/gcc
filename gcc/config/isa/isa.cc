@@ -25,6 +25,7 @@
 #include "backend.h"
 #include "target.h"
 #include "rtl.h"
+#include "rtl-iter.h"
 #include "tree.h"
 #include "stringpool.h"
 #include "attribs.h"
@@ -72,7 +73,38 @@ isa_option_override (void)
 
 /* Constants and addresses.  */
 
-/* An address that the linker knows: a symbol, or some bytes from one.  */
+/* X is a thread-local variable, or some bytes from one: no address, but the
+   way to it in isa_legitimize_tls.  */
+
+static bool
+isa_tls_p (const_rtx x)
+{
+  if (GET_CODE (x) == CONST)
+    x = XEXP (x, 0);
+  if (GET_CODE (x) == PLUS)
+    x = XEXP (x, 0);
+  return SYMBOL_REF_P (x) && SYMBOL_REF_TLS_MODEL (x) != TLS_MODEL_NONE;
+}
+
+static bool
+isa_mentions_tls_p (const_rtx x)
+{
+  subrtx_iterator::array_type array;
+  FOR_EACH_SUBRTX (iter, array, x, ALL)
+    if (SYMBOL_REF_P (*iter)
+	&& SYMBOL_REF_TLS_MODEL (*iter) != TLS_MODEL_NONE)
+      return true;
+  return false;
+}
+
+static bool
+isa_thread_offset_p (const_rtx x)
+{
+  return GET_CODE (x) == UNSPEC && XINT (x, 1) == UNSPEC_THREAD_OFFSET;
+}
+
+/* A number that the linker knows: a symbol, or some bytes from one; or how far
+   a thread-local variable is from the thread pointer.  */
 
 bool
 isa_symbolic_p (const_rtx x)
@@ -80,10 +112,16 @@ isa_symbolic_p (const_rtx x)
   if (GET_CODE (x) == CONST)
     {
       x = XEXP (x, 0);
+      if (isa_thread_offset_p (x))
+	return true;
       if (GET_CODE (x) != PLUS || !CONST_INT_P (XEXP (x, 1)))
 	return false;
       x = XEXP (x, 0);
+      if (isa_thread_offset_p (x))
+	return true;
     }
+  if (isa_tls_p (x))
+    return false;
   return SYMBOL_REF_P (x) || GET_CODE (x) == LABEL_REF;
 }
 
@@ -123,7 +161,8 @@ isa_legitimate_constant_p (machine_mode mode, rtx x)
 static bool
 isa_cannot_force_const_mem (machine_mode, rtx x)
 {
-  return CONST_INT_P (x) || GET_CODE (x) == HIGH || isa_symbolic_p (x);
+  return (CONST_INT_P (x) || GET_CODE (x) == HIGH || isa_symbolic_p (x)
+	  || isa_mentions_tls_p (x));
 }
 
 static bool
@@ -180,9 +219,45 @@ isa_split_symbol (rtx x, rtx temp)
   return gen_rtx_LO_SUM (Pmode, high, x);
 }
 
+rtx
+isa_thread_pointer (void)
+{
+  return gen_rtx_REG (Pmode, ISA_THREAD_POINTER);
+}
+
+/* The address of X, a thread-local variable, as a register and the lower part
+   of its offset.  Programs are static, so every variable has its place from the
+   start, whatever model it asks for.  */
+
+static rtx
+isa_legitimize_tls (rtx x)
+{
+  HOST_WIDE_INT more = 0;
+  rtx base;
+
+  if (GET_CODE (x) == CONST)
+    x = XEXP (x, 0);
+  if (GET_CODE (x) == PLUS)
+    {
+      more = INTVAL (XEXP (x, 1));
+      x = XEXP (x, 0);
+    }
+  x = gen_rtx_UNSPEC (Pmode, gen_rtvec (1, x), UNSPEC_THREAD_OFFSET);
+  x = plus_constant (Pmode, gen_rtx_CONST (Pmode, x), more);
+  x = isa_split_symbol (x, NULL_RTX);
+  base = gen_reg_rtx (Pmode);
+  emit_insn (gen_addsi3 (base, XEXP (x, 0), isa_thread_pointer ()));
+  return gen_rtx_LO_SUM (Pmode, base, XEXP (x, 1));
+}
+
 static rtx
 isa_legitimize_address (rtx x, rtx, machine_mode mode)
 {
+  if (isa_tls_p (x))
+    {
+      x = isa_legitimize_tls (x);
+      return isa_legitimate_address_p (mode, x, false) ? x : force_reg (Pmode, x);
+    }
   if (isa_symbolic_p (x))
     {
       x = isa_split_symbol (x, NULL_RTX);
@@ -245,7 +320,9 @@ isa_expand_move (machine_mode mode, rtx to, rtx from)
       set_unique_reg_note (insn, REG_EQUAL, from);
       return;
     }
-  if (mode == SImode && isa_symbolic_p (from))
+  if (mode == SImode && isa_tls_p (from))
+    from = isa_legitimize_tls (from);
+  else if (mode == SImode && isa_symbolic_p (from))
     from = isa_split_symbol (from, to);
   emit_insn (gen_rtx_SET (to, from));
 }
@@ -875,10 +952,33 @@ isa_split_address (rtx address, rtx *base, rtx *offset)
     }
 }
 
-static void
-isa_print_relocated (FILE *file, const char *relocation, rtx x)
+/* The offset of a variable is its name; what is around that says the rest.  */
+
+static bool
+isa_output_addr_const_extra (FILE *file, rtx x)
 {
-  fprintf (file, "%%%s(", relocation);
+  if (!isa_thread_offset_p (x))
+    return false;
+  output_addr_const (file, XVECEXP (x, 0, 0));
+  return true;
+}
+
+/* In data, for a debugger, nothing would.  */
+
+static bool
+isa_const_not_ok_for_debug_p (rtx x)
+{
+  return isa_thread_offset_p (x);
+}
+
+static void
+isa_print_relocated (FILE *file, bool is_high, rtx x)
+{
+  bool is_thread = isa_mentions_tls_p (x);
+  fprintf (file, "%%%s(",
+	   is_high ? (is_thread ? ISA_RELOCATION_THREAD_HIGH
+		      : ISA_RELOCATION_HIGH)
+	   : is_thread ? ISA_RELOCATION_THREAD_LOW : ISA_RELOCATION_LOW);
   output_addr_const (file, x);
   fputc (')', file);
 }
@@ -889,7 +989,7 @@ isa_print_offset (FILE *file, rtx address)
   rtx base, offset;
   isa_split_address (address, &base, &offset);
   if (GET_CODE (address) == LO_SUM)
-    isa_print_relocated (file, ISA_RELOCATION_LOW, offset);
+    isa_print_relocated (file, false, offset);
   else
     output_addr_const (file, offset);
 }
@@ -949,10 +1049,10 @@ isa_print_operand (FILE *file, rtx x, int code)
 	isa_print_base (file, XEXP (x, 0));
       return;
     case 'h':
-      isa_print_relocated (file, ISA_RELOCATION_HIGH, x);
+      isa_print_relocated (file, true, x);
       return;
     case 'L':
-      isa_print_relocated (file, ISA_RELOCATION_LOW, x);
+      isa_print_relocated (file, false, x);
       return;
     case 'U':
       fprintf (file, HOST_WIDE_INT_PRINT_DEC,
@@ -1010,6 +1110,12 @@ isa_c_mode_for_floating_type (enum tree_index ti)
 #define TARGET_OPTION_OVERRIDE isa_option_override
 #undef TARGET_LEGITIMATE_CONSTANT_P
 #define TARGET_LEGITIMATE_CONSTANT_P isa_legitimate_constant_p
+#undef TARGET_HAVE_TLS
+#define TARGET_HAVE_TLS (ISA_THREAD_POINTER >= 0)
+#undef TARGET_ASM_OUTPUT_ADDR_CONST_EXTRA
+#define TARGET_ASM_OUTPUT_ADDR_CONST_EXTRA isa_output_addr_const_extra
+#undef TARGET_CONST_NOT_OK_FOR_DEBUG_P
+#define TARGET_CONST_NOT_OK_FOR_DEBUG_P isa_const_not_ok_for_debug_p
 #undef TARGET_CANNOT_FORCE_CONST_MEM
 #define TARGET_CANNOT_FORCE_CONST_MEM isa_cannot_force_const_mem
 #undef TARGET_LEGITIMATE_ADDRESS_P

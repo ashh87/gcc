@@ -17,7 +17,10 @@
 ;; along with GCC; see the file COPYING3.  If not see
 ;; <http://www.gnu.org/licenses/>.
 
-(define_c_enum "unspecv" [UNSPECV_BLOCKAGE])
+(define_c_enum "unspecv" [UNSPECV_BLOCKAGE UNSPECV_SET_THREAD])
+
+;; Of a thread-local variable: how far it is from the thread pointer.
+(define_c_enum "unspec" [UNSPEC_THREAD_OFFSET])
 
 (include "predicates.md")
 (include "constraints.md")
@@ -91,6 +94,28 @@
 		   (match_operand:SI 2 "isa_symbolic_operand" "i")))]
   ""
 { return ISA_TEXT_LOW; })
+
+;; The thread pointer, for __builtin_thread_pointer and its like.  Nothing seems
+;; to read a new one, so its setting is volatile.
+(define_expand "get_thread_pointersi"
+  [(set (match_operand:SI 0 "register_operand")
+	(match_dup 1))]
+  "ISA_THREAD_POINTER >= 0"
+{ operands[1] = isa_thread_pointer (); })
+
+(define_expand "set_thread_pointersi"
+  [(set (match_dup 1)
+	(unspec_volatile:SI [(match_operand:SI 0 "register_operand")]
+			    UNSPECV_SET_THREAD))]
+  "ISA_THREAD_POINTER >= 0"
+{ operands[1] = isa_thread_pointer (); })
+
+(define_insn "*set_thread_pointer"
+  [(set (match_operand:SI 0 "register_operand" "=r")
+	(unspec_volatile:SI [(match_operand:SI 1 "register_operand" "r")]
+			    UNSPECV_SET_THREAD))]
+  ""
+{ return ISA_TEXT_MOVE; })
 
 ;; Extension.  Of a register, if an instruction does it, in isa-insns.md.
 
