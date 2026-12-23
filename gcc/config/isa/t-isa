@@ -32,3 +32,7 @@ s-isa-set: $(ISA_DIR)/isa-set.h
 
 # tm.h includes it.
 GTM_H += isa-set.h
+
+# A C library is added to the compiler after it is built, or none, or several:
+# limits.h includes that of the library, if gsyslimits.h finds one.
+LIMITS_H_TEST = true
