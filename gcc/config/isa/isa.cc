@@ -45,6 +45,7 @@
 #include "varasm.h"
 #include "calls.h"
 #include "explow.h"
+#include "expmed.h"
 #include "expr.h"
 #include "function.h"
 #include "cfgrtl.h"
@@ -1174,6 +1175,61 @@ isa_print_operand (FILE *file, rtx x, int code)
     fputc ('0', file);
   else
     output_addr_const (file, x);
+}
+
+/* Atomic operations.  */
+
+/* Compare and swap; OPERANDS are those of the pattern.  Less than a word is a
+   part of one, of which the rest stays as it is.  */
+
+void
+isa_expand_compare_and_swap (rtx *operands)
+{
+  rtx memory = operands[2];
+  machine_mode mode = GET_MODE (memory);
+  rtx old = gen_reg_rtx (SImode), expected, equal;
+
+  if (mode == SImode)
+    {
+      expected = force_reg (SImode, operands[3]);
+      emit_insn (gen_isa_swap_if (old, memory, expected,
+				  force_reg (SImode, operands[4])));
+      emit_move_insn (operands[1], old);
+      equal = old;
+    }
+  else
+    {
+      auto two = [] (rtx_code code, rtx a, rtx b)
+      {
+	return expand_simple_binop (SImode, code, a, b, NULL_RTX, 1,
+				    OPTAB_DIRECT);
+      };
+      rtx address = force_reg (Pmode, XEXP (memory, 0));
+      rtx word = gen_rtx_MEM (SImode, two (AND, address, GEN_INT (-4)));
+      rtx shift = two (ASHIFT, two (AND, address, GEN_INT (3)), GEN_INT (3));
+      rtx ones = force_reg (SImode, GEN_INT (GET_MODE_MASK (mode)));
+      rtx mask = two (ASHIFT, ones, shift);
+      auto place = [&] (rtx value)
+      {
+	value = convert_modes (SImode, mode, force_reg (mode, value), 1);
+	return force_reg (SImode, two (ASHIFT, value, shift));
+      };
+
+      MEM_VOLATILE_P (word) = 1;
+      set_mem_alias_set (word, ALIAS_SET_MEMORY_BARRIER);
+      expected = place (operands[3]);
+      emit_insn (gen_isa_swap_if_part (old, word, expected,
+				       place (operands[4]), mask,
+				       expand_simple_unop (SImode, NOT, mask,
+							   NULL_RTX, 1)));
+      emit_move_insn (operands[1],
+		      gen_lowpart (mode, two (LSHIFTRT, old, shift)));
+      equal = two (AND, old, mask);
+    }
+  rtx same = emit_store_flag_force (operands[0], EQ, equal, expected, SImode,
+				    1, 1);
+  if (same != operands[0])
+    emit_move_insn (operands[0], same);
 }
 
 /* Registers.  */

@@ -17,7 +17,8 @@
 ;; along with GCC; see the file COPYING3.  If not see
 ;; <http://www.gnu.org/licenses/>.
 
-(define_c_enum "unspecv" [UNSPECV_BLOCKAGE UNSPECV_SET_THREAD])
+(define_c_enum "unspecv" [UNSPECV_BLOCKAGE UNSPECV_SET_THREAD
+			  UNSPECV_BARRIER])
 
 ;; Of a thread-local variable: how far it is from the thread pointer.
 (define_c_enum "unspec" [UNSPEC_THREAD_OFFSET])
@@ -27,12 +28,13 @@
 
 ;; In bytes.
 (define_attr "length" "" (const_int LENGTH))
-(define_attr "type" "alu,mul,div,load,store,branch,call,two,many"
+(define_attr "type" "alu,mul,div,load,store,atomic,branch,call,two,many"
   (const_string "alu"))
 (define_asm_attributes
   [(set (attr "length") (const_int LENGTH)) (set_attr "type" "many")])
 
 (define_mode_iterator SHORT [QI HI])
+(define_mode_iterator WHOLE [QI HI SI])
 (define_mode_iterator MOVE [QI HI SI SF])
 (define_mode_attr bits [(QI "8") (HI "16") (SI "32") (SF "32")])
 (define_code_iterator any_extend [sign_extend zero_extend])
@@ -395,3 +397,72 @@
   [(const_int 0)]
   ""
 { return ISA_TEXT_NOP; })
+
+;; Memory that others use too.  Operations on a word, if there are instructions
+;; for them, are in isa-insns.md.  All are as strong as they can be.
+
+(define_expand "mem_thread_fence"
+  [(match_operand:SI 0 "const_int_operand")]
+  "ISA_HAVE_BARRIER"
+{
+  if (!is_mm_relaxed (memmodel_from_int (INTVAL (operands[0]))))
+    {
+      rtx memory = gen_rtx_MEM (BLKmode, gen_rtx_SCRATCH (Pmode));
+
+      MEM_VOLATILE_P (memory) = 1;
+      emit_insn (gen_isa_barrier (memory));
+    }
+  DONE;
+})
+
+(define_insn "isa_barrier"
+  [(set (match_operand:BLK 0 "" "")
+	(unspec_volatile:BLK [(match_dup 0)] UNSPECV_BARRIER))]
+  "ISA_HAVE_BARRIER"
+{ return ISA_TEXT_BARRIER; }
+  [(set_attr "type" "atomic")])
+
+;; Compare and swap: 0 if it was equal, 1 what was there, 2 the memory, 3 what is
+;; expected, 4 what is to go there.
+(define_expand "atomic_compare_and_swap<mode>"
+  [(match_operand:SI 0 "register_operand")
+   (match_operand:WHOLE 1 "register_operand")
+   (match_operand:WHOLE 2 "memory_operand")
+   (match_operand:WHOLE 3 "general_operand")
+   (match_operand:WHOLE 4 "general_operand")
+   (match_operand:SI 5 "const_int_operand")
+   (match_operand:SI 6 "const_int_operand")
+   (match_operand:SI 7 "const_int_operand")]
+  "ISA_HAVE_RESERVED"
+{
+  isa_expand_compare_and_swap (operands);
+  DONE;
+})
+
+(define_insn "isa_swap_if"
+  [(set (match_operand:SI 0 "register_operand" "=&r")
+	(match_operand:SI 1 "memory_operand" "+A"))
+   (set (match_dup 1)
+	(unspec_volatile:SI [(match_operand:SI 2 "reg_or_0_operand" "rZ")
+			     (match_operand:SI 3 "reg_or_0_operand" "rZ")]
+			    UNSPECV_ATOMIC))
+   (clobber (match_scratch:SI 4 "=&r"))]
+  "ISA_HAVE_RESERVED"
+{ return ISA_TEXT_SWAP_IF; }
+  [(set_attr "type" "atomic") (set (attr "length") (const_int LENGTH_SWAP_IF))])
+
+;; Of the bits in 4 only, where 2 and 3 are already; 5 is the others.
+(define_insn "isa_swap_if_part"
+  [(set (match_operand:SI 0 "register_operand" "=&r")
+	(match_operand:SI 1 "memory_operand" "+A"))
+   (set (match_dup 1)
+	(unspec_volatile:SI [(match_operand:SI 2 "reg_or_0_operand" "rZ")
+			     (match_operand:SI 3 "reg_or_0_operand" "rZ")
+			     (match_operand:SI 4 "register_operand" "r")
+			     (match_operand:SI 5 "register_operand" "r")]
+			    UNSPECV_ATOMIC))
+   (clobber (match_scratch:SI 6 "=&r"))]
+  "ISA_HAVE_RESERVED"
+{ return ISA_TEXT_SWAP_IF_PART; }
+  [(set_attr "type" "atomic")
+   (set (attr "length") (const_int LENGTH_SWAP_IF_PART))])

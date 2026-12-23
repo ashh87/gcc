@@ -37,6 +37,11 @@
   (and (match_code "const_int,const_double")
        (match_test "ISA_ZERO >= 0 && op == CONST0_RTX (mode)")))
 
+(define_memory_constraint "A"
+  "Memory at the address that a register holds."
+  (and (match_code "mem")
+       (match_test "REG_P (XEXP (op, 0))")))
+
 (define_register_constraint "j" "TAIL_REGS"
   "A register that may have the address of a function that is called last.")
 

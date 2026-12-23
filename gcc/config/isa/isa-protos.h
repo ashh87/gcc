@@ -30,6 +30,7 @@ extern bool isa_two_p (rtx_insn *);
 extern void isa_split_extend (rtx, rtx, bool);
 extern bool isa_expand_cstore (rtx *);
 extern void isa_expand_cbranch (rtx *);
+extern void isa_expand_compare_and_swap (rtx *);
 extern bool isa_direct_branch_p (rtx_code);
 extern bool isa_branch_p (rtx_code);
 extern const char *isa_output_branch (rtx_insn *, rtx *);
