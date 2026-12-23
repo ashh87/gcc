@@ -21,9 +21,23 @@ mfloat-abi=
 Target RejectNegative Joined Enum(isa_float_abi) Var(isa_is_hard) Init(0)
 -mfloat-abi=soft|hard	Pass floating-point numbers to functions in registers for integers, or in those for floating point.
 
+mcmodel=
+Target RejectNegative Joined Enum(isa_code_model) Var(isa_is_near) Init(0)
+-mcmodel=medlow|medany	Make addresses as such, or from their distance to the code.
+
 mtune=
 Target RejectNegative Joined Var(isa_tune_name)
 -mtune=<processor>	Schedule for this processor, of those that the compiler was made with.
+
+Enum
+Name(isa_code_model) Type(int)
+Known ways to make addresses (for the -mcmodel= option):
+
+EnumValue
+Enum(isa_code_model) String(medlow) Value(0)
+
+EnumValue
+Enum(isa_code_model) String(medany) Value(1)
 
 Enum
 Name(isa_float_abi) Type(int)

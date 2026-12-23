@@ -45,6 +45,8 @@
 	  ("__isa_thread_pointer__", ISA_THREAD_POINTER); \
       if (isa_is_hard)				\
 	builtin_define ("__isa_float_abi_hard__"); \
+      if (isa_is_near)				\
+	builtin_define ("__isa_cmodel_medany__"); \
       /* Of which floating-point numbers there are instructions, and how large \
 	 the registers for them are, or 0 for those for integers.  */ \
       if (ISA_HAVE_HF)				\
@@ -232,12 +234,14 @@ typedef struct
 /* Code.  */
 
 #define Pmode SImode
+/* Is an address made from its distance to the code that needs it?  */
+#define ISA_BY_DISTANCE (flag_pic || isa_is_near)
 #define FUNCTION_MODE SImode
 #define CASE_VECTOR_MODE SImode
 /* Distances from the table, if the code runs at any address.  The assembler knows
    them, as the table is in the same section.  */
-#define CASE_VECTOR_PC_RELATIVE (flag_pic != 0)
-#define JUMP_TABLES_IN_TEXT_SECTION (flag_pic != 0)
+#define CASE_VECTOR_PC_RELATIVE ISA_BY_DISTANCE
+#define JUMP_TABLES_IN_TEXT_SECTION ISA_BY_DISTANCE
 #define ASM_PREFERRED_EH_DATA_FORMAT(CODE, GLOBAL)			\
   (!flag_pic ? DW_EH_PE_absptr						\
    : ((GLOBAL) ? DW_EH_PE_indirect : 0) | DW_EH_PE_pcrel | DW_EH_PE_sdata4)

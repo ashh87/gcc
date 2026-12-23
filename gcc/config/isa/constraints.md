@@ -22,10 +22,21 @@
   (and (match_code "const_int")
        (match_test "IN_RANGE (ival, ISA_SMALL_MIN, ISA_SMALL_MAX)")))
 
-(define_constraint "K"
+(define_constraint "Q"
   "A number that one instruction adds."
   (and (match_code "const_int")
        (match_test "IN_RANGE (ival, ISA_ADD_MIN, ISA_ADD_MAX)")))
+
+;; For people who write assembly: these are the same for RISC-V.
+(define_constraint "J"
+  "The number zero."
+  (and (match_code "const_int")
+       (match_test "ival == 0")))
+
+(define_constraint "K"
+  "A number of five bits, without a sign."
+  (and (match_code "const_int")
+       (match_test "IN_RANGE (ival, 0, 31)")))
 
 (define_constraint "U"
   "A number with only an upper part."

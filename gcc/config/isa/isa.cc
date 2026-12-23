@@ -128,6 +128,11 @@ isa_option_override (void)
       sorry ("position-independent code is not supported for this target");
       flag_pic = 0;
     }
+  if (isa_is_near && !ISA_HAVE_PIC)
+    {
+      sorry ("%<-mcmodel=medany%> is not supported for this target");
+      isa_is_near = 0;
+    }
   /* Units that take subnormal numbers for zero: constants, and the macros such
      as __FLT_HAS_DENORM__, are the same.  */
 #ifdef ISA_FLUSHES_HF
@@ -294,8 +299,8 @@ isa_new_register (rtx temp)
   return can_create_pseudo_p () ? gen_reg_rtx (Pmode) : temp;
 }
 
-/* X, a symbolic address, in a register: in code that runs at any address, where
-   it is not the sum of two numbers.  A symbol that may come from another file
+/* X, a symbolic address, in a register: by its distance from the code, so it is
+   not the sum of two numbers.  In position-independent code, a symbol that may come from another file
    has its address in the global offset table.  The register is TEMP if there
    can be no more pseudos.  */
 
@@ -310,7 +315,7 @@ isa_load_symbol (rtx x, rtx temp)
       more = INTVAL (XEXP (XEXP (x, 0), 1));
       symbol = XEXP (XEXP (x, 0), 0);
     }
-  if (LABEL_REF_P (symbol) || SYMBOL_REF_LOCAL_P (symbol))
+  if (!flag_pic || LABEL_REF_P (symbol) || SYMBOL_REF_LOCAL_P (symbol))
     {
       emit_insn (gen_isa_local_address (to, x));
       return to;
@@ -318,7 +323,7 @@ isa_load_symbol (rtx x, rtx temp)
   emit_insn (gen_isa_global_address (to, symbol));
   if (more == 0)
     return to;
-  if (satisfies_constraint_K (GEN_INT (more)))
+  if (satisfies_constraint_Q (GEN_INT (more)))
     return plus_constant (Pmode, to, more);
   /* isa_expand_move does not let it come so far with a single register.  */
   return gen_rtx_PLUS (Pmode, to, force_reg (Pmode, gen_int_mode (more, Pmode)));
@@ -367,7 +372,7 @@ isa_legitimize_tls (rtx x)
       emit_insn (gen_isa_thread_offset (offset, x));
       base = gen_reg_rtx (Pmode);
       emit_insn (gen_addsi3 (base, offset, isa_thread_pointer ()));
-      if (!satisfies_constraint_K (GEN_INT (more)))
+      if (!satisfies_constraint_Q (GEN_INT (more)))
 	return gen_rtx_PLUS (Pmode, base,
 			     force_reg (Pmode, gen_int_mode (more, Pmode)));
       return plus_constant (Pmode, base, more);
@@ -390,7 +395,7 @@ isa_legitimize_address (rtx x, rtx, machine_mode mode)
     }
   if (isa_symbolic_p (x))
     {
-      x = (flag_pic && !isa_thread_offset_p (x) ? isa_load_symbol (x, NULL_RTX)
+      x = (ISA_BY_DISTANCE && !isa_thread_offset_p (x) ? isa_load_symbol (x, NULL_RTX)
 	   : isa_split_symbol (x, NULL_RTX));
       return isa_legitimate_address_p (mode, x, false) ? x : force_reg (Pmode, x);
     }
@@ -476,7 +481,7 @@ isa_expand_move (machine_mode mode, rtx to, rtx from)
   if (mode == SImode && isa_tls_p (from))
     from = isa_legitimize_tls (from);
   else if (mode == SImode && isa_symbolic_p (from))
-    from = (flag_pic ? isa_load_symbol (from, to)
+    from = (ISA_BY_DISTANCE ? isa_load_symbol (from, to)
 	    : isa_split_symbol (from, to));
   emit_insn (gen_rtx_SET (to, from));
 }
@@ -852,7 +857,7 @@ isa_rtx_costs (rtx x, machine_mode mode, int outer_code, int, int *total,
     case CONST_INT:
       if (outer_code == SET)
 	*total = COSTS_N_INSNS (isa_constant_cost (INTVAL (x)));
-      else if (satisfies_constraint_K (x))
+      else if (satisfies_constraint_Q (x))
 	*total = 0;
       else
 	*total = COSTS_N_INSNS (isa_constant_cost (INTVAL (x)));
@@ -1435,7 +1440,7 @@ isa_output_mi_thunk (FILE *file, tree thunk, HOST_WIDE_INT delta,
   auto add = [&] (rtx to, rtx from, HOST_WIDE_INT value)
     {
       rtx by = GEN_INT (value);
-      if (!satisfies_constraint_K (by))
+      if (!satisfies_constraint_Q (by))
 	{
 	  emit_move_insn (number, by);
 	  by = number;
@@ -1623,7 +1628,7 @@ isa_adjust_stack (HOST_WIDE_INT bytes, bool is_related)
   if (!bytes)
     return;
   rtx by = GEN_INT (bytes);
-  if (!satisfies_constraint_K (by))
+  if (!satisfies_constraint_Q (by))
     {
       by = gen_rtx_REG (Pmode, ISA_TEMPORARY);
       emit_move_insn (by, GEN_INT (bytes));
