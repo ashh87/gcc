@@ -18,8 +18,8 @@
    <http://www.gnu.org/licenses/>.  */
 
 /* What programs are to know of the architecture, by its usual names:
-   ISA_LINUX_CPP_BUILTINS, and ISA_LINUX_MUSL, the name of musl's dynamic
-   linker.  */
+   ISA_LINUX_CPP_BUILTINS, and ISA_LINUX_MUSL and ISA_LINUX_GLIBC, the dynamic
+   linkers of these C libraries.  */
 #include "isa-linux.h"
 
 #define TARGET_OS_CPP_BUILTINS()		\
@@ -32,8 +32,7 @@
 
 #undef MUSL_DYNAMIC_LINKER
 #define MUSL_DYNAMIC_LINKER ISA_LINUX_MUSL
-/* There is no port of glibc.  */
-#define GLIBC_DYNAMIC_LINKER ISA_LINUX_MUSL
+#define GLIBC_DYNAMIC_LINKER ISA_LINUX_GLIBC
 
 #define CPP_SPEC "%{pthread:-D_REENTRANT}"
 
