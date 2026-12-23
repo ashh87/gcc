@@ -45,9 +45,9 @@
 
 /* Of no C library in particular: `--specs' of one says more.  */
 #undef STARTFILE_SPEC
-#define STARTFILE_SPEC "%{!nostartfiles:crt0%O%s}"
+#define STARTFILE_SPEC "crt0%O%s crtbegin%O%s"
 #undef ENDFILE_SPEC
-#define ENDFILE_SPEC ""
+#define ENDFILE_SPEC "crtend%O%s"
 
 /* Storage.  */
 
@@ -105,16 +105,20 @@
 #define REG_ALLOC_ORDER \
   { ISA_ALLOCATION_ORDER, ARG_POINTER_REGNUM, FRAME_POINTER_REGNUM }
 
-enum reg_class { NO_REGS, GENERAL_REGS, ALL_REGS, LIM_REG_CLASSES };
+/* TAIL_REGS, which isa_conditional_register_usage fills: where the address of a
+   function may be when our frame is gone.  */
+enum reg_class { NO_REGS, TAIL_REGS, GENERAL_REGS, ALL_REGS, LIM_REG_CLASSES };
 #define N_REG_CLASSES ((int) LIM_REG_CLASSES)
-#define REG_CLASS_NAMES { "NO_REGS", "GENERAL_REGS", "ALL_REGS" }
+#define REG_CLASS_NAMES { "NO_REGS", "TAIL_REGS", "GENERAL_REGS", "ALL_REGS" }
 #if ISA_REGISTERS > 32
 #error more than 32 registers need REG_CLASS_CONTENTS of more words
 #endif
 #define ISA_ALL_REGISTERS 0xffffffffu, 0xffffffffu
 #define REG_CLASS_CONTENTS \
-  { { 0, 0 }, { ISA_ALL_REGISTERS }, { ISA_ALL_REGISTERS } }
-#define REGNO_REG_CLASS(REGNO) GENERAL_REGS
+  { { 0, 0 }, { 0, 0 }, { ISA_ALL_REGISTERS }, { ISA_ALL_REGISTERS } }
+#define REGNO_REG_CLASS(REGNO) \
+  (TEST_HARD_REG_BIT (reg_class_contents[TAIL_REGS], REGNO) \
+   ? TAIL_REGS : GENERAL_REGS)
 #define BASE_REG_CLASS GENERAL_REGS
 #define INDEX_REG_CLASS NO_REGS
 #define REGNO_OK_FOR_INDEX_P(REGNO) 0

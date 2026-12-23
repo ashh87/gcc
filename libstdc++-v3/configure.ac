@@ -389,6 +389,13 @@ dnl # rather than hardcoding that information.
     AC_DEFINE(HAVE_MEMALIGN)
 
     case "${target}" in
+      isa-*)
+        # The set may have no thread pointer.
+        AC_TRY_COMPILE([], [
+          #ifndef __isa_thread_pointer__
+          #error
+          #endif], [AC_DEFINE(HAVE_TLS)])
+        ;;
       *-rtems*)
         case "${target}" in
           bfin* | lm32* | mips* | moxie* | or1k* | v850*)

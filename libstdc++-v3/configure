@@ -28788,6 +28788,28 @@ rm -f core conftest.err conftest.$ac_objext conftest.$ac_ext
 
 
     case "${target}" in
+      isa-*)
+        # The set may have no thread pointer.
+        cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+
+int
+main ()
+{
+
+          #ifndef __isa_thread_pointer__
+          #error
+          #endif
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_compile "$LINENO"; then :
+  $as_echo "#define HAVE_TLS 1" >>confdefs.h
+
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.$ac_ext
+        ;;
       *-rtems*)
         case "${target}" in
           bfin* | lm32* | mips* | moxie* | or1k* | v850*)
@@ -54156,7 +54178,7 @@ $as_echo "$glibcxx_cv_libbacktrace_atomics" >&6; }
     CXXFLAGS='-O0 -S'
 
     cat > conftest.$ac_ext << EOF
-#line 54159 "configure"
+#line 54181 "configure"
 #include <stddef.h>
 int main()
 {

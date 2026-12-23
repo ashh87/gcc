@@ -309,6 +309,10 @@ proc check_weak_available { } {
 	return 1
     }
 
+    if { [istarget isa-*-elf] } {
+	return 1
+    }
+
     # All solaris2 targets should support it
 
     if { [istarget *-*-solaris2*] } {

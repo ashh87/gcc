@@ -1887,6 +1887,8 @@ isa-*-elf)
 	gnu_ld=yes
 	tm_file="elfos.h newlib-stdint.h ${tm_file}"
 	tmake_file="${tmake_file} isa/t-isa"
+	# As all tools for bare machines by now; a cross compiler cannot find out.
+	gcc_cv_initfini_array=yes
 	# To t-isa; there are no multilibs.
 	TM_MULTILIB_CONFIG="${with_isa}"
 	;;

@@ -713,16 +713,104 @@ isa_va_start (tree valist, rtx next)
 }
 
 void
-isa_expand_call (rtx result, rtx function, rtx size)
+isa_expand_call (rtx result, rtx function, rtx size, bool is_last)
 {
   rtx to = XEXP (function, 0);
-  if (!isa_call_operand (to, Pmode))
+  if (is_last ? !register_operand (to, Pmode) : !isa_call_operand (to, Pmode))
     to = force_reg (Pmode, to);
   rtx call = gen_rtx_CALL (VOIDmode, gen_rtx_MEM (SImode, to), size);
   if (result)
     call = gen_rtx_SET (result, call);
+  if (is_last)
+    {
+      SIBLING_CALL_P (emit_call_insn (call)) = 1;
+      return;
+    }
   rtx link = gen_rtx_CLOBBER (VOIDmode, gen_rtx_REG (Pmode, ISA_RETURN_ADDRESS));
   emit_call_insn (gen_rtx_PARALLEL (VOIDmode, gen_rtvec (2, call, link)));
+}
+
+/* Any function can be called last: calls.cc has seen that its arguments fit
+   where ours were.  */
+
+static bool
+isa_function_ok_for_sibcall (tree, tree)
+{
+  return true;
+}
+
+static void
+isa_conditional_register_usage (void)
+{
+  CLEAR_HARD_REG_SET (reg_class_contents[TAIL_REGS]);
+  for (int i = 0; i < ISA_REGISTERS; i++)
+    if (!fixed_regs[i] && call_used_regs[i] && i != ISA_RETURN_ADDRESS
+	/* The end of a function may need it.  */
+	&& i != ISA_TEMPORARY)
+      SET_HARD_REG_BIT (reg_class_contents[TAIL_REGS], i);
+}
+
+/* A function that adds DELTA to the pointer to the object, and what is at
+   VCALL_OFFSET of the object's table if that is not 0, and goes to FUNCTION:
+   for a virtual function of several bases.  */
+
+static void
+isa_output_mi_thunk (FILE *file, tree thunk, HOST_WIDE_INT delta,
+		     HOST_WIDE_INT vcall_offset, tree function)
+{
+  const char *name = IDENTIFIER_POINTER (DECL_ASSEMBLER_NAME (thunk));
+  /* What has an argument is not free; ISA_TEMPORARY is not one.  */
+  rtx number = gen_rtx_REG (Pmode, ISA_STATIC_CHAIN);
+  rtx sum = gen_rtx_REG (Pmode, ISA_TEMPORARY);
+  bool is_second = aggregate_value_p (TREE_TYPE (TREE_TYPE (function)),
+				      function);
+  rtx object = gen_rtx_REG (Pmode, ISA_FIRST_ARGUMENT + is_second);
+
+  reload_completed = 1;
+  epilogue_completed = 1;
+  emit_note (NOTE_INSN_PROLOGUE_END);
+
+  auto add = [&] (rtx to, rtx from, HOST_WIDE_INT value)
+    {
+      rtx by = GEN_INT (value);
+      if (!satisfies_constraint_K (by))
+	{
+	  emit_move_insn (number, by);
+	  by = number;
+	}
+      emit_insn (gen_addsi3 (to, from, by));
+    };
+  if (delta)
+    add (object, object, delta);
+  if (vcall_offset)
+    {
+      emit_move_insn (sum, gen_rtx_MEM (Pmode, object));
+      add (sum, sum, vcall_offset);
+      emit_move_insn (sum, gen_rtx_MEM (Pmode, sum));
+      emit_insn (gen_addsi3 (object, object, sum));
+    }
+  /* The register is in TAIL_REGS: it is not ISA_TEMPORARY.  */
+  rtx to = XEXP (DECL_RTL (function), 0);
+  emit_move_insn (number, to);
+  rtx call = gen_rtx_CALL (VOIDmode, gen_rtx_MEM (SImode, number), const0_rtx);
+  SIBLING_CALL_P (emit_call_insn (call)) = 1;
+
+  rtx_insn *insn = get_insns ();
+  shorten_branches (insn);
+  assemble_start_function (thunk, name);
+  final_start_function (insn, file, 1);
+  final (insn, file, 1);
+  final_end_function ();
+  assemble_end_function (thunk, name);
+
+  reload_completed = 0;
+  epilogue_completed = 0;
+}
+
+static bool
+isa_can_output_mi_thunk (const_tree, HOST_WIDE_INT, HOST_WIDE_INT, const_tree)
+{
+  return true;
 }
 
 /* The frame; isa.h has a picture.  */
@@ -833,11 +921,13 @@ isa_adjust_stack (HOST_WIDE_INT bytes, bool is_related)
     }
 }
 
-/* Save the registers, or load them again; they end at sp + TOP.  The return
-   address is the last, where isa_expand_eh_return can find it.  */
+/* Save the registers, or load them again; they end at sp + TOP, and CFA is the
+   offset of our caller's stack pointer.  The return address is the last, where
+   isa_expand_eh_return can find it.  */
 
 static void
-isa_move_saved (HOST_WIDE_INT top, bool is_save, bool with_eh_data)
+isa_move_saved (HOST_WIDE_INT top, HOST_WIDE_INT cfa, bool is_save,
+		bool with_eh_data)
 {
   for (int i = -1; i < ISA_REGISTERS; i++)
     if (i != ISA_RETURN_ADDRESS
@@ -852,8 +942,13 @@ isa_move_saved (HOST_WIDE_INT top, bool is_save, bool with_eh_data)
 						       top));
 	rtx_insn *insn = is_save ? emit_move_insn (mem, reg)
 				 : emit_move_insn (reg, mem);
+	RTX_FRAME_RELATED_P (insn) = 1;
 	if (is_save)
-	  RTX_FRAME_RELATED_P (insn) = 1;
+	  continue;
+	add_reg_note (insn, REG_CFA_RESTORE, reg);
+	if (regno == HARD_FRAME_POINTER_REGNUM && frame_pointer_needed)
+	  add_reg_note (insn, REG_CFA_DEF_CFA,
+			plus_constant (Pmode, stack_pointer_rtx, cfa));
       }
 }
 
@@ -876,7 +971,7 @@ isa_expand_prologue (void)
     current_function_static_stack_size = f.total ();
   HOST_WIDE_INT first = isa_first_step (f);
   isa_adjust_stack (-first, true);
-  isa_move_saved (first - f.above, true, true);
+  isa_move_saved (first - f.above, first, true, true);
   if (frame_pointer_needed)
     {
       rtx_insn *insn
@@ -889,12 +984,13 @@ isa_expand_prologue (void)
     emit_insn (gen_blockage ());
 }
 
-/* Nothing here tells the debugger: in these few instructions it sees the frame
-   as it was before them.  */
+/* The notes about the frame are not only for a debugger: parts of two ends of
+   a function may become one, and the frame must be the same in both.  */
 
 void
-isa_expand_epilogue (bool is_eh_return)
+isa_expand_epilogue (isa_end end)
 {
+  bool is_eh_return = end == ISA_RETURNS_TO_HANDLER;
   isa_frame f = isa_compute_frame ();
   HOST_WIDE_INT first = isa_first_step (f);
   if (f.total () || frame_pointer_needed)
@@ -903,14 +999,20 @@ isa_expand_epilogue (bool is_eh_return)
     emit_insn (gen_addsi3 (stack_pointer_rtx, hard_frame_pointer_rtx,
 			   GEN_INT (f.above - first)));
   else
-    isa_adjust_stack (f.total () - first, false);
-  isa_move_saved (first - f.above, false, is_eh_return);
+    isa_adjust_stack (f.total () - first, !frame_pointer_needed);
+  isa_move_saved (first - f.above, first, false, is_eh_return);
   if (f.total ())
     emit_insn (gen_blockage ());
-  isa_adjust_stack (first, false);
+  isa_adjust_stack (first, true);
   if (is_eh_return)
     emit_insn (gen_addsi3 (stack_pointer_rtx, stack_pointer_rtx,
 			   EH_RETURN_STACKADJ_RTX));
+  if (end == ISA_CALLS)
+    {
+      /* The function that is called returns with it.  */
+      emit_use (gen_rtx_REG (Pmode, ISA_RETURN_ADDRESS));
+      return;
+    }
   rtx back = gen_rtx_USE (VOIDmode, gen_rtx_REG (Pmode, ISA_RETURN_ADDRESS));
   emit_jump_insn (gen_rtx_PARALLEL (VOIDmode,
 				    gen_rtvec (2, simple_return_rtx, back)));
@@ -1177,6 +1279,14 @@ isa_c_mode_for_floating_type (enum tree_index ti)
 #define TARGET_C_MODE_FOR_FLOATING_TYPE isa_c_mode_for_floating_type
 #undef TARGET_CONSTANT_ALIGNMENT
 #define TARGET_CONSTANT_ALIGNMENT constant_alignment_word_strings
+#undef TARGET_FUNCTION_OK_FOR_SIBCALL
+#define TARGET_FUNCTION_OK_FOR_SIBCALL isa_function_ok_for_sibcall
+#undef TARGET_CONDITIONAL_REGISTER_USAGE
+#define TARGET_CONDITIONAL_REGISTER_USAGE isa_conditional_register_usage
+#undef TARGET_ASM_OUTPUT_MI_THUNK
+#define TARGET_ASM_OUTPUT_MI_THUNK isa_output_mi_thunk
+#undef TARGET_ASM_CAN_OUTPUT_MI_THUNK
+#define TARGET_ASM_CAN_OUTPUT_MI_THUNK isa_can_output_mi_thunk
 #undef TARGET_ASM_ALIGNED_HI_OP
 #define TARGET_ASM_ALIGNED_HI_OP "\t.2byte\t"
 #undef TARGET_ASM_ALIGNED_SI_OP

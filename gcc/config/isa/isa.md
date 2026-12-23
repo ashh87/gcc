@@ -241,7 +241,7 @@
   [(call (match_operand 0 "") (match_operand 1 ""))]
   ""
 {
-  isa_expand_call (NULL_RTX, operands[0], operands[1]);
+  isa_expand_call (NULL_RTX, operands[0], operands[1], false);
   DONE;
 })
 
@@ -250,15 +250,51 @@
 	(call (match_operand 1 "") (match_operand 2 "")))]
   ""
 {
-  isa_expand_call (operands[0], operands[1], operands[2]);
+  isa_expand_call (operands[0], operands[1], operands[2], false);
   DONE;
 })
+
+;; The last call of a function, which then returns to our caller: a jump.
+(define_expand "sibcall"
+  [(call (match_operand 0 "") (match_operand 1 ""))]
+  ""
+{
+  isa_expand_call (NULL_RTX, operands[0], operands[1], true);
+  DONE;
+})
+
+(define_expand "sibcall_value"
+  [(set (match_operand 0 "")
+	(call (match_operand 1 "") (match_operand 2 "")))]
+  ""
+{
+  isa_expand_call (operands[0], operands[1], operands[2], true);
+  DONE;
+})
+
+(define_insn "*sibcall"
+  [(call (mem:SI (match_operand:SI 0 "register_operand" "j"))
+	 (match_operand 1 "" ""))]
+  "SIBLING_CALL_P (insn)"
+{ return ISA_TEXT_JUMP_REGISTER; }
+  [(set_attr "type" "call")])
+
+(define_insn "*sibcall_value"
+  [(set (match_operand 0 "" "")
+	(call (mem:SI (match_operand:SI 1 "register_operand" "j"))
+	      (match_operand 2 "" "")))]
+  "SIBLING_CALL_P (insn)"
+{
+  operands[0] = operands[1];
+  return ISA_TEXT_JUMP_REGISTER;
+}
+  [(set_attr "type" "call")])
 
 (define_insn "*call"
   [(call (mem:SI (match_operand:SI 0 "isa_call_operand" "S,r"))
 	 (match_operand 1 "" ""))
    (clobber (reg:SI RA_REGNUM))]
-  ""
+  "!SIBLING_CALL_P (insn)"
 { return which_alternative == 0 ? ISA_TEXT_CALL : ISA_TEXT_CALL_REGISTER; }
   [(set_attr "type" "call")
    (set (attr "length") (if_then_else (eq_attr "alternative" "0")
@@ -270,7 +306,7 @@
 	(call (mem:SI (match_operand:SI 1 "isa_call_operand" "S,r"))
 	      (match_operand 2 "" "")))
    (clobber (reg:SI RA_REGNUM))]
-  ""
+  "!SIBLING_CALL_P (insn)"
 {
   operands[0] = operands[1];
   return which_alternative == 0 ? ISA_TEXT_CALL : ISA_TEXT_CALL_REGISTER;
@@ -292,7 +328,15 @@
   [(const_int 0)]
   ""
 {
-  isa_expand_epilogue (false);
+  isa_expand_epilogue (ISA_RETURNS);
+  DONE;
+})
+
+(define_expand "sibcall_epilogue"
+  [(const_int 0)]
+  ""
+{
+  isa_expand_epilogue (ISA_CALLS);
   DONE;
 })
 
@@ -336,7 +380,7 @@
   "epilogue_completed"
   [(const_int 0)]
 {
-  isa_expand_epilogue (true);
+  isa_expand_epilogue (ISA_RETURNS_TO_HANDLER);
   DONE;
 })
 

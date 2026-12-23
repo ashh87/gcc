@@ -20,6 +20,9 @@
 #ifndef GCC_ISA_PROTOS_H
 #define GCC_ISA_PROTOS_H
 
+/* How a function ends.  */
+enum isa_end { ISA_RETURNS, ISA_RETURNS_TO_HANDLER, ISA_CALLS };
+
 extern bool isa_symbolic_p (const_rtx);
 extern void isa_expand_move (machine_mode, rtx, rtx);
 extern void isa_expand_pair (rtx, rtx, rtx);
@@ -30,9 +33,9 @@ extern void isa_expand_cbranch (rtx *);
 extern bool isa_direct_branch_p (rtx_code);
 extern bool isa_branch_p (rtx_code);
 extern const char *isa_output_branch (rtx_insn *, rtx *);
-extern void isa_expand_call (rtx, rtx, rtx);
+extern void isa_expand_call (rtx, rtx, rtx, bool);
 extern void isa_expand_prologue (void);
-extern void isa_expand_epilogue (bool);
+extern void isa_expand_epilogue (isa_end);
 extern int isa_saved_registers (void);
 extern rtx isa_thread_pointer (void);
 extern void isa_expand_eh_return (rtx);

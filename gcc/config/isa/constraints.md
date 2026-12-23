@@ -37,6 +37,9 @@
   (and (match_code "const_int,const_double")
        (match_test "ISA_ZERO >= 0 && op == CONST0_RTX (mode)")))
 
+(define_register_constraint "j" "TAIL_REGS"
+  "A register that may have the address of a function that is called last.")
+
 (define_constraint "S"
   "The name of a function."
   (match_code "symbol_ref"))
