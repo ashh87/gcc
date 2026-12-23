@@ -1212,6 +1212,33 @@ isa_va_start (tree valist, rtx next)
   std_expand_builtin_va_start (valist, next);
 }
 
+/* Is X a function that a single jump calls?  Not a weak one, which may be
+   missing: address 0 is far away.  */
+
+bool
+isa_near_function_p (const_rtx x)
+{
+  return (isa_short_calls && SYMBOL_REF_P (x) && !SYMBOL_REF_WEAK (x)
+	  && (!flag_pic || SYMBOL_REF_LOCAL_P (x)));
+}
+
+/* A function whose call is more than one instruction.  */
+
+bool
+isa_far_function_p (const_rtx x)
+{
+  return SYMBOL_REF_P (x) && !isa_near_function_p (x);
+}
+
+/* The call of X, a function or a register, which is operand 0.  */
+
+const char *
+isa_call_text (const_rtx x)
+{
+  return (REG_P (x) ? ISA_TEXT_CALL_REGISTER
+	  : isa_near_function_p (x) ? ISA_TEXT_CALL_NEAR : ISA_TEXT_CALL);
+}
+
 void
 isa_expand_call (rtx result, rtx function, rtx size, bool is_last)
 {
@@ -1220,7 +1247,7 @@ isa_expand_call (rtx result, rtx function, rtx size, bool is_last)
      else is needed to find it.  */
   if (flag_pic && SYMBOL_REF_P (to) && !SYMBOL_REF_LOCAL_P (to))
     to = force_reg (Pmode, isa_load_symbol (to, NULL_RTX));
-  if (is_last ? !register_operand (to, Pmode) : !isa_call_operand (to, Pmode))
+  if (is_last ? !isa_last_call_operand (to, Pmode) : !isa_call_operand (to, Pmode))
     to = force_reg (Pmode, to);
   rtx call = gen_rtx_CALL (VOIDmode, gen_rtx_MEM (SImode, to), size);
   if (result)

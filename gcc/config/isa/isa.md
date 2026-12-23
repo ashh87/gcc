@@ -487,20 +487,20 @@
 })
 
 (define_insn "*sibcall"
-  [(call (mem:SI (match_operand:SI 0 "register_operand" "j"))
+  [(call (mem:SI (match_operand:SI 0 "isa_last_call_operand" "S,j"))
 	 (match_operand 1 "" ""))]
   "SIBLING_CALL_P (insn)"
-{ return ISA_TEXT_JUMP_REGISTER; }
+{ return which_alternative == 0 ? ISA_TEXT_JUMP_NEAR : ISA_TEXT_JUMP_REGISTER; }
   [(set_attr "type" "call")])
 
 (define_insn "*sibcall_value"
   [(set (match_operand 0 "" "")
-	(call (mem:SI (match_operand:SI 1 "register_operand" "j"))
+	(call (mem:SI (match_operand:SI 1 "isa_last_call_operand" "S,j"))
 	      (match_operand 2 "" "")))]
   "SIBLING_CALL_P (insn)"
 {
   operands[0] = operands[1];
-  return ISA_TEXT_JUMP_REGISTER;
+  return which_alternative == 0 ? ISA_TEXT_JUMP_NEAR : ISA_TEXT_JUMP_REGISTER;
 }
   [(set_attr "type" "call")])
 
@@ -509,9 +509,9 @@
 	 (match_operand 1 "" ""))
    (clobber (reg:SI RA_REGNUM))]
   "!SIBLING_CALL_P (insn)"
-{ return which_alternative == 0 ? ISA_TEXT_CALL : ISA_TEXT_CALL_REGISTER; }
+{ return isa_call_text (operands[0]); }
   [(set_attr "type" "call")
-   (set (attr "length") (if_then_else (eq_attr "alternative" "0")
+   (set (attr "length") (if_then_else (match_test "isa_far_function_p (operands[0])")
 				      (const_int LENGTH_CALL)
 				      (const_int LENGTH)))])
 
@@ -523,10 +523,10 @@
   "!SIBLING_CALL_P (insn)"
 {
   operands[0] = operands[1];
-  return which_alternative == 0 ? ISA_TEXT_CALL : ISA_TEXT_CALL_REGISTER;
+  return isa_call_text (operands[0]);
 }
   [(set_attr "type" "call")
-   (set (attr "length") (if_then_else (eq_attr "alternative" "0")
+   (set (attr "length") (if_then_else (match_test "isa_far_function_p (operands[1])")
 				      (const_int LENGTH_CALL)
 				      (const_int LENGTH)))])
 

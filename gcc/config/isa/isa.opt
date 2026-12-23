@@ -25,6 +25,10 @@ mcmodel=
 Target RejectNegative Joined Enum(isa_code_model) Var(isa_is_near) Init(0)
 -mcmodel=medlow|medany	Make addresses as such, or from their distance to the code.
 
+mshort-calls
+Target Var(isa_short_calls) Init(0)
+Call functions with a single jump, which must reach them; the linker says if it does not.
+
 mtune=
 Target RejectNegative Joined Var(isa_tune_name)
 -mtune=<processor>	Schedule for this processor, of those that the compiler was made with.

@@ -25,6 +25,7 @@ enum isa_end { ISA_RETURNS, ISA_RETURNS_TO_HANDLER, ISA_CALLS };
 
 extern int isa_branch_cost (bool);
 extern bool isa_symbolic_p (const_rtx);
+extern bool isa_near_function_p (const_rtx);
 extern bool isa_thread_offset_p (const_rtx);
 extern void isa_expand_move (machine_mode, rtx, rtx);
 extern void isa_expand_pair (rtx, rtx, rtx);
@@ -40,6 +41,8 @@ extern void isa_expand_compare_and_swap (rtx *);
 extern bool isa_direct_branch_p (rtx_code);
 extern bool isa_branch_p (rtx_code);
 extern const char *isa_output_branch (rtx_insn *, rtx *);
+extern bool isa_far_function_p (const_rtx);
+extern const char *isa_call_text (const_rtx);
 extern void isa_expand_call (rtx, rtx, rtx, bool);
 extern void isa_expand_prologue (void);
 extern void isa_expand_epilogue (isa_end);

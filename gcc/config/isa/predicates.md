@@ -38,6 +38,11 @@
   (ior (match_operand 0 "register_operand")
        (match_code "symbol_ref")))
 
+;; What a call at the end takes: a register, unless a single jump may do.
+(define_predicate "isa_last_call_operand"
+  (ior (match_operand 0 "register_operand")
+       (match_test "isa_near_function_p (op)")))
+
 ;; One instruction, if it reaches.
 (define_predicate "isa_direct_branch_operator"
   (and (match_code "eq,ne,lt,ltu,le,leu,gt,gtu,ge,geu")
