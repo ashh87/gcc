@@ -123,7 +123,7 @@ isa_option_override (void)
   /* What is moved up to wait for less must not cost registers.  */
   SET_OPTION_IF_UNSET (&global_options, &global_options_set,
 		       flag_sched_pressure, 1);
-  if (flag_pic)
+  if (flag_pic && !ISA_HAVE_PIC)
     {
       sorry ("position-independent code is not supported for this target");
       flag_pic = 0;
@@ -230,6 +230,12 @@ isa_legitimate_constant_p (machine_mode mode, rtx x)
       return true;
     case CONST_DOUBLE:
       return mode == SFmode || mode == HFmode || x == CONST0_RTX (mode);
+    case CONST:
+      /* That takes a second register: not something to make again anywhere.  */
+      if (flag_pic && SYMBOL_REF_P (XEXP (XEXP (x, 0), 0))
+	  && !SYMBOL_REF_LOCAL_P (XEXP (XEXP (x, 0), 0)))
+	return false;
+      return isa_symbolic_p (x);
     default:
       return isa_symbolic_p (x);
     }
@@ -288,6 +294,36 @@ isa_new_register (rtx temp)
   return can_create_pseudo_p () ? gen_reg_rtx (Pmode) : temp;
 }
 
+/* X, a symbolic address, in a register: in code that runs at any address, where
+   it is not the sum of two numbers.  A symbol that may come from another file
+   has its address in the global offset table.  The register is TEMP if there
+   can be no more pseudos.  */
+
+static rtx
+isa_load_symbol (rtx x, rtx temp)
+{
+  rtx symbol = x, to = isa_new_register (temp);
+  HOST_WIDE_INT more = 0;
+
+  if (GET_CODE (x) == CONST)
+    {
+      more = INTVAL (XEXP (XEXP (x, 0), 1));
+      symbol = XEXP (XEXP (x, 0), 0);
+    }
+  if (LABEL_REF_P (symbol) || SYMBOL_REF_LOCAL_P (symbol))
+    {
+      emit_insn (gen_isa_local_address (to, x));
+      return to;
+    }
+  emit_insn (gen_isa_global_address (to, symbol));
+  if (more == 0)
+    return to;
+  if (satisfies_constraint_K (GEN_INT (more)))
+    return plus_constant (Pmode, to, more);
+  /* isa_expand_move does not let it come so far with a single register.  */
+  return gen_rtx_PLUS (Pmode, to, force_reg (Pmode, gen_int_mode (more, Pmode)));
+}
+
 /* X, a symbolic address, as the sum of its two parts.  */
 
 static rtx
@@ -305,8 +341,10 @@ isa_thread_pointer (void)
 }
 
 /* The address of X, a thread-local variable, as a register and the lower part
-   of its offset.  Programs are static, so every variable has its place from the
-   start, whatever model it asks for.  */
+   of its offset.  In a program every variable has its place from the start,
+   whatever model it asks for.  So it has in a shared object, which hence must be
+   loaded with the program; only the offset is in the global offset table, as it
+   is for variables from there.  */
 
 static rtx
 isa_legitimize_tls (rtx x)
@@ -320,6 +358,19 @@ isa_legitimize_tls (rtx x)
     {
       more = INTVAL (XEXP (x, 1));
       x = XEXP (x, 0);
+    }
+  if (flag_pic && SYMBOL_REF_TLS_MODEL (x) != TLS_MODEL_LOCAL_EXEC)
+    {
+      rtx offset = gen_reg_rtx (Pmode);
+      if (!ISA_HAVE_THREAD_OFFSET)
+	sorry ("thread-local variables in position-independent code");
+      emit_insn (gen_isa_thread_offset (offset, x));
+      base = gen_reg_rtx (Pmode);
+      emit_insn (gen_addsi3 (base, offset, isa_thread_pointer ()));
+      if (!satisfies_constraint_K (GEN_INT (more)))
+	return gen_rtx_PLUS (Pmode, base,
+			     force_reg (Pmode, gen_int_mode (more, Pmode)));
+      return plus_constant (Pmode, base, more);
     }
   x = gen_rtx_UNSPEC (Pmode, gen_rtvec (1, x), UNSPEC_THREAD_OFFSET);
   x = plus_constant (Pmode, gen_rtx_CONST (Pmode, x), more);
@@ -339,7 +390,8 @@ isa_legitimize_address (rtx x, rtx, machine_mode mode)
     }
   if (isa_symbolic_p (x))
     {
-      x = isa_split_symbol (x, NULL_RTX);
+      x = (flag_pic && !isa_thread_offset_p (x) ? isa_load_symbol (x, NULL_RTX)
+	   : isa_split_symbol (x, NULL_RTX));
       return isa_legitimate_address_p (mode, x, false) ? x : force_reg (Pmode, x);
     }
   if (GET_CODE (x) == PLUS && CONST_INT_P (XEXP (x, 1)))
@@ -424,7 +476,8 @@ isa_expand_move (machine_mode mode, rtx to, rtx from)
   if (mode == SImode && isa_tls_p (from))
     from = isa_legitimize_tls (from);
   else if (mode == SImode && isa_symbolic_p (from))
-    from = isa_split_symbol (from, to);
+    from = (flag_pic ? isa_load_symbol (from, to)
+	    : isa_split_symbol (from, to));
   emit_insn (gen_rtx_SET (to, from));
 }
 
@@ -1152,6 +1205,10 @@ void
 isa_expand_call (rtx result, rtx function, rtx size, bool is_last)
 {
   rtx to = XEXP (function, 0);
+  /* From another file: its address is in the global offset table, and nothing
+     else is needed to find it.  */
+  if (flag_pic && SYMBOL_REF_P (to) && !SYMBOL_REF_LOCAL_P (to))
+    to = force_reg (Pmode, isa_load_symbol (to, NULL_RTX));
   if (is_last ? !register_operand (to, Pmode) : !isa_call_operand (to, Pmode))
     to = force_reg (Pmode, to);
   rtx call = gen_rtx_CALL (VOIDmode, gen_rtx_MEM (SImode, to), size);
@@ -1786,7 +1843,29 @@ isa_output_addr_const_extra (FILE *file, rtx x)
 static bool
 isa_const_not_ok_for_debug_p (rtx x)
 {
-  return isa_thread_offset_p (x);
+  return GET_CODE (x) == UNSPEC;
+}
+
+/* The symbol whose address isa_load_symbol makes.  */
+
+static rtx
+isa_delegitimize_address (rtx x)
+{
+  x = delegitimize_mem_from_attrs (x);
+  rtx address = MEM_P (x) ? XEXP (x, 0) : x, more = NULL_RTX;
+  if (GET_CODE (address) == PLUS && CONST_INT_P (XEXP (address, 1)))
+    {
+      more = XEXP (address, 1);
+      address = XEXP (address, 0);
+    }
+  if (GET_CODE (address) != UNSPEC
+      || (XINT (address, 1) != UNSPEC_LOCAL_ADDRESS
+	  && XINT (address, 1) != UNSPEC_GLOBAL_ADDRESS))
+    return x;
+  address = XVECEXP (address, 0, 0);
+  if (more)
+    address = plus_constant (Pmode, address, INTVAL (more));
+  return MEM_P (x) ? replace_equiv_address_nv (x, address) : address;
 }
 
 static void
@@ -2014,6 +2093,19 @@ isa_libgcc_floating_mode_supported_p (scalar_float_mode mode)
 	  || default_libgcc_floating_mode_supported_p (mode));
 }
 
+/* There are only functions that convert it: the rest is done with 32 bits, which
+   has all its values.  */
+
+static void
+isa_init_libfuncs (void)
+{
+  static const optab optabs[]
+    = {add_optab, sub_optab, smul_optab, sdiv_optab, neg_optab, eq_optab,
+       ne_optab, lt_optab, le_optab, gt_optab, ge_optab, unord_optab};
+  for (optab o : optabs)
+    set_optab_libfunc (o, HFmode, NULL);
+}
+
 static enum flt_eval_method
 isa_excess_precision (enum excess_precision_type type)
 {
@@ -2064,6 +2156,8 @@ isa_c_mode_for_floating_type (enum tree_index ti)
 #define TARGET_OPTION_OVERRIDE isa_option_override
 #undef TARGET_LEGITIMATE_CONSTANT_P
 #define TARGET_LEGITIMATE_CONSTANT_P isa_legitimate_constant_p
+#undef TARGET_DELEGITIMIZE_ADDRESS
+#define TARGET_DELEGITIMIZE_ADDRESS isa_delegitimize_address
 #undef TARGET_HAVE_TLS
 #define TARGET_HAVE_TLS (ISA_THREAD_POINTER >= 0)
 #undef TARGET_ASM_OUTPUT_ADDR_CONST_EXTRA
@@ -2137,6 +2231,8 @@ isa_c_mode_for_floating_type (enum tree_index ti)
 #define TARGET_REGISTER_MOVE_COST isa_register_move_cost
 #undef TARGET_PREFERRED_RELOAD_CLASS
 #define TARGET_PREFERRED_RELOAD_CLASS isa_preferred_reload_class
+#undef TARGET_INIT_LIBFUNCS
+#define TARGET_INIT_LIBFUNCS isa_init_libfuncs
 #undef TARGET_SCALAR_MODE_SUPPORTED_P
 #define TARGET_SCALAR_MODE_SUPPORTED_P isa_scalar_mode_supported_p
 #undef TARGET_LIBGCC_FLOATING_MODE_SUPPORTED_P

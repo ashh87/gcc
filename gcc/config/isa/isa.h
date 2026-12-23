@@ -234,6 +234,13 @@ typedef struct
 #define Pmode SImode
 #define FUNCTION_MODE SImode
 #define CASE_VECTOR_MODE SImode
+/* Distances from the table, if the code runs at any address.  The assembler knows
+   them, as the table is in the same section.  */
+#define CASE_VECTOR_PC_RELATIVE (flag_pic != 0)
+#define JUMP_TABLES_IN_TEXT_SECTION (flag_pic != 0)
+#define ASM_PREFERRED_EH_DATA_FORMAT(CODE, GLOBAL)			\
+  (!flag_pic ? DW_EH_PE_absptr						\
+   : ((GLOBAL) ? DW_EH_PE_indirect : 0) | DW_EH_PE_pcrel | DW_EH_PE_sdata4)
 #define MOVE_MAX UNITS_PER_WORD
 #define SLOW_BYTE_ACCESS 1
 #define NO_FUNCTION_CSE 1
@@ -273,7 +280,9 @@ typedef struct
 
 /* Text.  */
 
+#undef ASM_APP_ON
 #define ASM_APP_ON ""
+#undef ASM_APP_OFF
 #define ASM_APP_OFF ""
 #define ASM_COMMENT_START "#"
 #define LOCAL_LABEL_PREFIX "."
@@ -289,6 +298,8 @@ typedef struct
 	fprintf (FILE, "\t.p2align\t%d\n", (int) (LOG));	\
     }							\
   while (0)
+#define ASM_OUTPUT_ADDR_DIFF_ELT(FILE, BODY, VALUE, REL) \
+  fprintf (FILE, "\t.word\t.L%d-.L%d\n", VALUE, REL)
 #define ASM_OUTPUT_ADDR_VEC_ELT(FILE, VALUE) \
   asm_fprintf (FILE, "\t.4byte\t%LL%d\n", VALUE)
 

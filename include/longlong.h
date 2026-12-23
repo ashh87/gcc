@@ -1060,7 +1060,9 @@ extern UDItype __umulsidi3 (USItype, USItype);
   } while (0)
 #endif
 
-#if defined(__riscv)
+/* Not the target `isa', whose library has no __muldi3 with registers of its
+   own.  */
+#if defined(__riscv) && !defined(__isa__)
 
 #ifdef __riscv_zbb
 #if W_TYPE_SIZE == 32

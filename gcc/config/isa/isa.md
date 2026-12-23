@@ -25,7 +25,9 @@
 ;; In isa-insns.md there are more of these.
 
 ;; Of a thread-local variable: how far it is from the thread pointer.
-(define_c_enum "unspec" [UNSPEC_THREAD_OFFSET UNSPEC_BOX])
+(define_c_enum "unspec" [UNSPEC_THREAD_OFFSET UNSPEC_BOX
+			 UNSPEC_LOCAL_ADDRESS UNSPEC_GLOBAL_ADDRESS
+			 UNSPEC_LOAD_THREAD_OFFSET])
 
 (include "predicates.md")
 (include "constraints.md")
@@ -397,12 +399,54 @@
 { return ISA_TEXT_JUMP_REGISTER; }
   [(set_attr "type" "branch")])
 
-(define_insn "tablejump"
+(define_expand "tablejump"
+  [(parallel [(set (pc) (match_operand:SI 0 "register_operand"))
+	      (use (label_ref (match_operand 1 "")))])]
+  ""
+{
+  if (CASE_VECTOR_PC_RELATIVE)
+    {
+      rtx table = gen_reg_rtx (SImode), to = gen_reg_rtx (SImode);
+      emit_insn (gen_isa_local_address (table,
+					gen_rtx_LABEL_REF (SImode, operands[1])));
+      emit_insn (gen_addsi3 (to, table, operands[0]));
+      operands[0] = to;
+    }
+})
+
+(define_insn "*tablejump"
   [(set (pc) (match_operand:SI 0 "register_operand" "r"))
    (use (label_ref (match_operand 1 "" "")))]
   ""
 { return ISA_TEXT_JUMP_REGISTER; }
   [(set_attr "type" "branch")])
+
+;; Addresses for code that runs at any address: of a symbol in the same file, of
+;; one that may be elsewhere, and how far a thread-local variable is from the
+;; thread pointer.  The last two are in the global offset table.
+(define_insn "isa_local_address"
+  [(set (match_operand:SI 0 "register_operand" "=r")
+	(unspec:SI [(match_operand:SI 1 "" "")] UNSPEC_LOCAL_ADDRESS))]
+  "ISA_HAVE_PIC"
+{ return ISA_TEXT_LOCAL_ADDRESS; }
+  [(set_attr "type" "two")
+   (set (attr "length") (const_int LENGTH_LOCAL_ADDRESS))])
+
+(define_insn "isa_global_address"
+  [(set (match_operand:SI 0 "register_operand" "=r")
+	(unspec:SI [(match_operand:SI 1 "" "")] UNSPEC_GLOBAL_ADDRESS))]
+  "ISA_HAVE_PIC"
+{ return ISA_TEXT_GLOBAL_ADDRESS; }
+  [(set_attr "type" "load")
+   (set (attr "length") (const_int LENGTH_GLOBAL_ADDRESS))])
+
+(define_insn "isa_thread_offset"
+  [(set (match_operand:SI 0 "register_operand" "=r")
+	(unspec:SI [(match_operand:SI 1 "" "")] UNSPEC_LOAD_THREAD_OFFSET))]
+  "ISA_HAVE_THREAD_OFFSET"
+{ return ISA_TEXT_THREAD_OFFSET; }
+  [(set_attr "type" "load")
+   (set (attr "length") (const_int LENGTH_THREAD_OFFSET))])
 
 ;; Calls.
 

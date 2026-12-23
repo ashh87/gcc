@@ -1877,7 +1877,7 @@ amdgcn-*-amdhsa)
 	gcc_cv_initfini_array=yes
 	thread_file=gcn
 	;;
-isa-*-elf)
+isa-*-elf | isa-*-linux*)
 	# The instruction set: three files that hls-isa wrote.
 	if test ! -f "${with_isa}/isa-set.h" || test ! -f "${with_isa}/isa-text.h" \
 	   || test ! -f "${with_isa}/isa-insns.md"; then
@@ -1886,8 +1886,21 @@ isa-*-elf)
 	fi
 	gas=yes
 	gnu_ld=yes
-	tm_file="elfos.h newlib-stdint.h ${tm_file}"
-	tmake_file="${tmake_file} isa/t-isa"
+	case ${target} in
+	*-linux*)
+		# And one of what programs expect to know of it.
+		if test ! -f "${with_isa}/isa-linux.h"; then
+			echo "${with_isa}/isa-linux.h is needed" 1>&2
+			exit 1
+		fi
+		tm_file="elfos.h gnu-user.h linux.h glibc-stdint.h ${tm_file} isa/linux.h"
+		tmake_file="${tmake_file} isa/t-isa isa/t-linux"
+		;;
+	*)
+		tm_file="elfos.h newlib-stdint.h ${tm_file}"
+		tmake_file="${tmake_file} isa/t-isa"
+		;;
+	esac
 	# As all tools for bare machines by now; a cross compiler cannot find out.
 	gcc_cv_initfini_array=yes
 	# To t-isa.

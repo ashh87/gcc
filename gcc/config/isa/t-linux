@@ -1,0 +1,27 @@
+# Target `isa` with Linux.
+# Copyright (C) 2026 The authors of the HLS project.
+#
+# This file is part of a modified GCC.
+#
+# GCC is free software; you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published
+# by the Free Software Foundation; either version 3, or (at your
+# option) any later version.
+#
+# GCC is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+# or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public
+# License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with GCC; see the file COPYING3.  If not see
+# <http://www.gnu.org/licenses/>.
+
+# From the same directory as isa-set.h.
+isa-linux.h: s-isa-linux; @true
+s-isa-linux: $(ISA_DIR)/isa-linux.h
+	cp $< tmp-isa-linux.h
+	$(SHELL) $(srcdir)/../move-if-change tmp-isa-linux.h isa-linux.h
+	$(STAMP) s-isa-linux
+
+GTM_H += isa-linux.h
