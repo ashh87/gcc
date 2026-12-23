@@ -25,6 +25,7 @@ enum isa_end { ISA_RETURNS, ISA_RETURNS_TO_HANDLER, ISA_CALLS };
 
 extern int isa_branch_cost (bool);
 extern bool isa_symbolic_p (const_rtx);
+extern bool isa_thread_offset_p (const_rtx);
 extern void isa_expand_move (machine_mode, rtx, rtx);
 extern void isa_expand_pair (rtx, rtx, rtx);
 extern bool isa_two_p (rtx_insn *);

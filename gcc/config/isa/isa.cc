@@ -181,9 +181,16 @@ isa_mentions_tls_p (const_rtx x)
   return false;
 }
 
-static bool
+/* How far a thread-local variable, or some bytes from it, is from the thread
+   pointer.  */
+
+bool
 isa_thread_offset_p (const_rtx x)
 {
+  if (GET_CODE (x) == CONST)
+    x = XEXP (x, 0);
+  if (GET_CODE (x) == PLUS && CONST_INT_P (XEXP (x, 1)))
+    x = XEXP (x, 0);
   return GET_CODE (x) == UNSPEC && XINT (x, 1) == UNSPEC_THREAD_OFFSET;
 }
 
@@ -195,14 +202,12 @@ isa_symbolic_p (const_rtx x)
 {
   if (GET_CODE (x) == CONST)
     {
-      x = XEXP (x, 0);
       if (isa_thread_offset_p (x))
 	return true;
+      x = XEXP (x, 0);
       if (GET_CODE (x) != PLUS || !CONST_INT_P (XEXP (x, 1)))
 	return false;
       x = XEXP (x, 0);
-      if (isa_thread_offset_p (x))
-	return true;
     }
   if (isa_tls_p (x))
     return false;
@@ -300,9 +305,9 @@ isa_new_register (rtx temp)
 }
 
 /* X, a symbolic address, in a register: by its distance from the code, so it is
-   not the sum of two numbers.  In position-independent code, a symbol that may come from another file
-   has its address in the global offset table.  The register is TEMP if there
-   can be no more pseudos.  */
+   not the sum of two numbers.  In position-independent code, a symbol that may
+   come from another file has its address in the global offset table.  The
+   register is TEMP if there can be no more pseudos.  */
 
 static rtx
 isa_load_symbol (rtx x, rtx temp)
@@ -481,7 +486,8 @@ isa_expand_move (machine_mode mode, rtx to, rtx from)
   if (mode == SImode && isa_tls_p (from))
     from = isa_legitimize_tls (from);
   else if (mode == SImode && isa_symbolic_p (from))
-    from = (ISA_BY_DISTANCE ? isa_load_symbol (from, to)
+    from = (ISA_BY_DISTANCE && !isa_thread_offset_p (from)
+	    ? isa_load_symbol (from, to)
 	    : isa_split_symbol (from, to));
   emit_insn (gen_rtx_SET (to, from));
 }
@@ -1837,7 +1843,7 @@ isa_split_address (rtx address, rtx *base, rtx *offset)
 static bool
 isa_output_addr_const_extra (FILE *file, rtx x)
 {
-  if (!isa_thread_offset_p (x))
+  if (GET_CODE (x) != UNSPEC || !isa_thread_offset_p (x))
     return false;
   output_addr_const (file, XVECEXP (x, 0, 0));
   return true;

@@ -63,6 +63,10 @@
     }						\
   while (0)
 
+/* --with-float.  */
+#define OPTION_DEFAULT_SPECS \
+  {"float", "%{!mfloat-abi=*:-mfloat-abi=%(VALUE)}"}
+
 #undef ASM_SPEC
 #define ASM_SPEC "%{mfloat-abi=*:-mfloat-abi=%*}"
 

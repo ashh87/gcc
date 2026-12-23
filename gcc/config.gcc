@@ -4407,6 +4407,19 @@ fi
 
 supported_defaults=
 case "${target}" in
+	isa-*-*)
+		supported_defaults="float"
+
+		case "$with_float" in
+		"" | soft | hard)
+			;;
+		*)
+			echo "Unknown ABI used in --with-float=$with_float" 1>&2
+			exit 1
+			;;
+		esac
+		;;
+
 	aarch64*-*-*)
 		supported_defaults="abi cpu cpu_64 arch arch_64 tune tune_64"
 		if test x$with_cpu_64 != x && test x$with_cpu = x; then

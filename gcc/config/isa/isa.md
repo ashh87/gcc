@@ -252,11 +252,12 @@
 { return ISA_TEXT_WRITE_FLAGS; })
 
 ;; An address: the upper part of it, then the rest, which may instead be the
-;; offset of a load or store.
+;; offset of a load or store.  Not of what goes by distance: register allocation
+;; tries this for the constants that it puts in memory.
 (define_insn "*high"
   [(set (match_operand:SI 0 "register_operand" "=r")
 	(high:SI (match_operand:SI 1 "isa_symbolic_operand" "i")))]
-  ""
+  "!ISA_BY_DISTANCE || isa_thread_offset_p (operands[1])"
 { return ISA_TEXT_HIGH; })
 
 (define_insn "*low"
