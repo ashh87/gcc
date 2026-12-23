@@ -18,7 +18,8 @@
 ;; <http://www.gnu.org/licenses/>.
 
 (define_c_enum "unspecv" [UNSPECV_BLOCKAGE UNSPECV_SET_THREAD
-			  UNSPECV_BARRIER])
+			  UNSPECV_BARRIER
+			  UNSPECV_SWAP_IF])
 
 ;; Of a thread-local variable: how far it is from the thread pointer.
 (define_c_enum "unspec" [UNSPEC_THREAD_OFFSET])
@@ -445,7 +446,7 @@
    (set (match_dup 1)
 	(unspec_volatile:SI [(match_operand:SI 2 "reg_or_0_operand" "rZ")
 			     (match_operand:SI 3 "reg_or_0_operand" "rZ")]
-			    UNSPECV_ATOMIC))
+			    UNSPECV_SWAP_IF))
    (clobber (match_scratch:SI 4 "=&r"))]
   "ISA_HAVE_RESERVED"
 { return ISA_TEXT_SWAP_IF; }
@@ -460,7 +461,7 @@
 			     (match_operand:SI 3 "reg_or_0_operand" "rZ")
 			     (match_operand:SI 4 "register_operand" "r")
 			     (match_operand:SI 5 "register_operand" "r")]
-			    UNSPECV_ATOMIC))
+			    UNSPECV_SWAP_IF))
    (clobber (match_scratch:SI 6 "=&r"))]
   "ISA_HAVE_RESERVED"
 { return ISA_TEXT_SWAP_IF_PART; }
