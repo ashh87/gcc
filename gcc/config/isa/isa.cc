@@ -731,13 +731,177 @@ isa_expand_call (rtx result, rtx function, rtx size, bool is_last)
   emit_call_insn (gen_rtx_PARALLEL (VOIDmode, gen_rtvec (2, call, link)));
 }
 
+/* Handlers of interrupts: the kinds, and the instruction that ends each.  */
+
+static const struct { const char *kind, *text; } isa_handler_returns[]
+  = { ISA_HANDLER_RETURNS { NULL, NULL } };
+
+static tree
+isa_function_attribute (const char *name)
+{
+  return (current_function_decl
+	  ? lookup_attribute (name,
+			      TYPE_ATTRIBUTES (TREE_TYPE (current_function_decl)))
+	  : NULL_TREE);
+}
+
+/* The number of KIND, a string or null for the first kind; -1: none.  */
+
+static int
+isa_handler_kind (const_tree kind)
+{
+  for (int i = 0; isa_handler_returns[i].kind; i++)
+    if (!kind
+	|| (TREE_CODE (kind) == STRING_CST
+	    && !strcmp (TREE_STRING_POINTER (kind), isa_handler_returns[i].kind)))
+      return i;
+  return -1;
+}
+
+static bool
+isa_handler_p (void)
+{
+  return isa_function_attribute ("interrupt") != NULL_TREE;
+}
+
+static bool
+isa_naked_p (void)
+{
+  return isa_function_attribute ("naked") != NULL_TREE;
+}
+
+const char *
+isa_return_text (void)
+{
+  tree interrupt = isa_function_attribute ("interrupt");
+  if (!interrupt)
+    return ISA_TEXT_RETURN;
+  tree args = TREE_VALUE (interrupt);
+  return isa_handler_returns[isa_handler_kind (args ? TREE_VALUE (args)
+						    : NULL_TREE)].text;
+}
+
+/* __attribute__ ((interrupt)) and ((interrupt ("kind"))).  */
+
+static tree
+isa_handle_interrupt (tree *node, tree name, tree args, int, bool *no_add)
+{
+  *no_add = true;
+  if (!isa_handler_returns[0].kind)
+    error ("%qE functions need an instruction that returns from an interrupt, "
+	   "and %qs has none", name, ISA_NAME);
+  else if (isa_handler_kind (args ? TREE_VALUE (args) : NULL_TREE) < 0)
+    error ("%qs has no such kind of %qE functions; one that it has is %qs",
+	   ISA_NAME, name, isa_handler_returns[0].kind);
+  else if (!VOID_TYPE_P (TREE_TYPE (*node)))
+    error ("%qE functions cannot return a value", name);
+  else if (TYPE_ARG_TYPES (*node)
+	   && !VOID_TYPE_P (TREE_VALUE (TYPE_ARG_TYPES (*node))))
+    error ("%qE functions cannot take arguments", name);
+  else
+    *no_add = false;
+  return NULL_TREE;
+}
+
+TARGET_GNU_ATTRIBUTES (isa_attribute_table,
+{
+  /* { name, min_len, max_len, decl_req, type_req, fn_type_req,
+       affects_type_identity, handler, exclude } */
+  { "interrupt", 0, 1, false, true, true, false, isa_handle_interrupt, NULL },
+  { "naked", 0, 0, false, true, true, false, NULL, NULL }
+});
+
+static bool
+isa_warn_func_return (tree decl)
+{
+  return !lookup_attribute ("naked", TYPE_ATTRIBUTES (TREE_TYPE (decl)));
+}
+
+static bool
+isa_allocate_stack_slots_for_args (void)
+{
+  return !isa_naked_p ();
+}
+
+/* In a handler, a register that is not saved cannot take the place of one that
+   is.  */
+
+bool
+isa_hard_regno_rename_ok (unsigned int, unsigned int to)
+{
+  return !isa_handler_p () || df_regs_ever_live_p (to);
+}
+
+static bool
+isa_hard_regno_scratch_ok (unsigned int regno)
+{
+  return !isa_handler_p () || df_regs_ever_live_p (regno);
+}
+
 /* Any function can be called last: calls.cc has seen that its arguments fit
-   where ours were.  */
+   where ours were.  But a handler must return in its own way.  */
 
 static bool
 isa_function_ok_for_sibcall (tree, tree)
 {
-  return true;
+  return !isa_handler_p () && !isa_naked_p ();
+}
+
+/* What a handler interrupted uses every register: loading them again at its end
+   is not in vain.  */
+
+bool
+isa_epilogue_uses (int)
+{
+  return epilogue_completed && isa_handler_p ();
+}
+
+/* A trampoline: code that finds its own address, and with it two words that
+   follow, the static chain and the function.  */
+
+#define ISA_TRAMPOLINE_WORDS (4 * ISA_BYTES)
+
+static void
+isa_asm_trampoline_template (FILE *)
+{
+#ifdef ISA_TEXT_NEXT
+  gcc_assert (ISA_TRAMPOLINE_WORDS % UNITS_PER_WORD == 0);
+  rtx here = gen_rtx_REG (Pmode, ISA_TEMPORARY);
+  rtx ops[] = { here, NULL_RTX };
+  output_asm_insn (ISA_TEXT_NEXT, ops);
+  for (int i = 0; i < 2; i++)
+    {
+      ops[0] = i ? here : gen_rtx_REG (Pmode, ISA_STATIC_CHAIN);
+      ops[1] = gen_rtx_MEM (Pmode,
+			    plus_constant (Pmode, here,
+					   ISA_TRAMPOLINE_WORDS - ISA_BYTES
+					   + i * UNITS_PER_WORD));
+      output_asm_insn (ISA_TEXT_LOAD32, ops);
+    }
+  output_asm_insn (ISA_TEXT_JUMP_REGISTER, &here);
+  assemble_aligned_integer (UNITS_PER_WORD, const0_rtx);
+  assemble_aligned_integer (UNITS_PER_WORD, const0_rtx);
+#else
+  sorry ("no instruction gives the address of the next one to any register, "
+	 "so nested functions have no address");
+#endif
+}
+
+static void
+isa_trampoline_init (rtx to, tree function, rtx chain)
+{
+  /* Word by word: small programs may have no memcpy.  */
+  rtx code = assemble_trampoline_template ();
+  for (int at = 0; at < ISA_TRAMPOLINE_WORDS; at += UNITS_PER_WORD)
+    emit_move_insn (adjust_address (to, Pmode, at),
+		    force_reg (Pmode, adjust_address (code, Pmode, at)));
+  emit_move_insn (adjust_address (to, Pmode, ISA_TRAMPOLINE_WORDS), chain);
+  emit_move_insn (adjust_address (to, Pmode,
+				  ISA_TRAMPOLINE_WORDS + UNITS_PER_WORD),
+		  XEXP (DECL_RTL (function), 0));
+  rtx start = XEXP (to, 0);
+  maybe_emit_call_builtin___clear_cache (start, plus_constant (Pmode, start,
+							       TRAMPOLINE_SIZE));
 }
 
 static void
@@ -837,6 +1001,17 @@ isa_eh_data_p (int regno)
 	  && IN_RANGE (regno, ISA_FIRST_ARGUMENT, ISA_FIRST_ARGUMENT + 3));
 }
 
+/* Does the end of the frame need a register to be made?  */
+
+static bool
+isa_large_locals_p (void)
+{
+  HOST_WIDE_INT size = (isa_stack_align (crtl->outgoing_args_size)
+			+ isa_stack_align (get_frame_size ()));
+  /* The rest is the saved registers.  */
+  return size + 2 * ISA_REGISTERS * UNITS_PER_WORD > ISA_ADD_MAX;
+}
+
 static bool
 isa_saved_p (int regno)
 {
@@ -845,10 +1020,16 @@ isa_saved_p (int regno)
   if (regno == HARD_FRAME_POINTER_REGNUM && frame_pointer_needed)
     return true;
   if (regno == ISA_RETURN_ADDRESS)
-    return df_regs_ever_live_p (regno) || crtl->calls_eh_return;
-  return (df_regs_ever_live_p (regno)
-	  && !fixed_regs[regno]
-	  && !call_used_or_fixed_reg_p (regno));
+    return (df_regs_ever_live_p (regno) || crtl->calls_eh_return
+	    || (isa_handler_p () && !crtl->is_leaf));
+  if (fixed_regs[regno] || regno >= ISA_REGISTERS)
+    return false;
+  /* What a handler interrupts knows nothing of it.  */
+  if (isa_handler_p ())
+    return (df_regs_ever_live_p (regno)
+	    || (!crtl->is_leaf && call_used_or_fixed_reg_p (regno))
+	    || (regno == ISA_TEMPORARY && isa_large_locals_p ()));
+  return df_regs_ever_live_p (regno) && !call_used_or_fixed_reg_p (regno);
 }
 
 static isa_frame
@@ -881,6 +1062,10 @@ isa_return_addr (int count, rtx)
 {
   return count ? const0_rtx : get_hard_reg_initial_val (Pmode, ISA_RETURN_ADDRESS);
 }
+
+/* It says which instruction set this is.  */
+
+const char isa_name_macro[] = "__isa_" ISA_NAME;
 
 /* How many registers setjmp keeps: what a function must, the stack pointer and
    the return address.  A C library takes the size of jmp_buf from it.  */
@@ -967,6 +1152,8 @@ isa_first_step (const isa_frame &f)
 void
 isa_expand_prologue (void)
 {
+  if (isa_naked_p ())
+    return;
   isa_frame f = isa_compute_frame ();
   if (flag_stack_usage_info)
     current_function_static_stack_size = f.total ();
@@ -991,6 +1178,11 @@ isa_expand_prologue (void)
 void
 isa_expand_epilogue (isa_end end)
 {
+  if (isa_naked_p ())
+    {
+      emit_jump_insn (gen_simple_return ());
+      return;
+    }
   bool is_eh_return = end == ISA_RETURNS_TO_HANDLER;
   isa_frame f = isa_compute_frame ();
   HOST_WIDE_INT first = isa_first_step (f);
@@ -1014,6 +1206,11 @@ isa_expand_epilogue (isa_end end)
       emit_use (gen_rtx_REG (Pmode, ISA_RETURN_ADDRESS));
       return;
     }
+  if (isa_handler_p ())
+    {
+      emit_jump_insn (gen_simple_return ());
+      return;
+    }
   rtx back = gen_rtx_USE (VOIDmode, gen_rtx_REG (Pmode, ISA_RETURN_ADDRESS));
   emit_jump_insn (gen_rtx_PARALLEL (VOIDmode,
 				    gen_rtvec (2, simple_return_rtx, back)));
@@ -1035,7 +1232,7 @@ isa_expand_eh_return (rtx handler)
 bool
 isa_can_use_return_p (void)
 {
-  return (reload_completed && !frame_pointer_needed
+  return (reload_completed && !frame_pointer_needed && !isa_naked_p ()
 	  && isa_compute_frame ().total () == 0);
 }
 
@@ -1337,6 +1534,18 @@ isa_c_mode_for_floating_type (enum tree_index ti)
 #define TARGET_CONSTANT_ALIGNMENT constant_alignment_word_strings
 #undef TARGET_FUNCTION_OK_FOR_SIBCALL
 #define TARGET_FUNCTION_OK_FOR_SIBCALL isa_function_ok_for_sibcall
+#undef TARGET_ATTRIBUTE_TABLE
+#define TARGET_ATTRIBUTE_TABLE isa_attribute_table
+#undef TARGET_WARN_FUNC_RETURN
+#define TARGET_WARN_FUNC_RETURN isa_warn_func_return
+#undef TARGET_ALLOCATE_STACK_SLOTS_FOR_ARGS
+#define TARGET_ALLOCATE_STACK_SLOTS_FOR_ARGS isa_allocate_stack_slots_for_args
+#undef TARGET_HARD_REGNO_SCRATCH_OK
+#define TARGET_HARD_REGNO_SCRATCH_OK isa_hard_regno_scratch_ok
+#undef TARGET_ASM_TRAMPOLINE_TEMPLATE
+#define TARGET_ASM_TRAMPOLINE_TEMPLATE isa_asm_trampoline_template
+#undef TARGET_TRAMPOLINE_INIT
+#define TARGET_TRAMPOLINE_INIT isa_trampoline_init
 #undef TARGET_CONDITIONAL_REGISTER_USAGE
 #define TARGET_CONDITIONAL_REGISTER_USAGE isa_conditional_register_usage
 #undef TARGET_ASM_OUTPUT_MI_THUNK

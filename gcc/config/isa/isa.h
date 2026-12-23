@@ -18,7 +18,7 @@
    <http://www.gnu.org/licenses/>.  */
 
 /* Everything here is the same for every instruction set.  What differs is in
-   isa-set.h and isa-insns.md, which hls-isa writes: --with-isa=<directory>
+   isa-set.h, isa-text.h and isa-insns.md, which hls-isa writes: --with-isa=<directory>
    says where they are.  So far a set has 32-bit registers and is
    little-endian.  */
 
@@ -26,12 +26,17 @@
 #define GCC_ISA_H
 
 #include "isa-set.h"
+/* Texts and names, only for the back end: so nothing else has to be compiled
+   again for a set with the same numbers.  */
+#ifdef IN_TARGET_CODE
+#include "isa-text.h"
+#endif
 
 #define TARGET_CPU_CPP_BUILTINS()		\
   do						\
     {						\
       builtin_define ("__isa__");		\
-      builtin_define ("__isa_" ISA_NAME);	\
+      builtin_define (isa_name_macro);		\
       builtin_define_with_int_value		\
 	("__isa_saved_registers__",		\
 	 isa_saved_registers ());		\
@@ -168,8 +173,12 @@ typedef struct
 #define DEFAULT_PCC_STRUCT_RETURN 0
 #define FUNCTION_PROFILER(FILE, LABELNO) \
   sorry ("profiling is not supported for this target")
-/* Functions within functions work while nobody takes their address.  */
-#define TRAMPOLINE_SIZE 16
+/* Four instructions and two words.  */
+#define TRAMPOLINE_SIZE (4 * ISA_BYTES + 2 * UNITS_PER_WORD)
+#define EPILOGUE_USES(REGNO) isa_epilogue_uses (REGNO)
+#define HARD_REGNO_RENAME_OK(FROM, TO) isa_hard_regno_rename_ok (FROM, TO)
+/* libgcc's __clear_cache.  */
+#define CLEAR_INSN_CACHE(BEG, END) __builtin___clear_cache (BEG, END)
 #define TRAMPOLINE_ALIGNMENT 32
 
 /* Code.  */

@@ -1878,9 +1878,10 @@ amdgcn-*-amdhsa)
 	thread_file=gcn
 	;;
 isa-*-elf)
-	# The instruction set: two files that hls-isa wrote.
-	if test ! -f "${with_isa}/isa-set.h" || test ! -f "${with_isa}/isa-insns.md"; then
-		echo "--with-isa=<directory of isa-set.h and isa-insns.md> is needed" 1>&2
+	# The instruction set: three files that hls-isa wrote.
+	if test ! -f "${with_isa}/isa-set.h" || test ! -f "${with_isa}/isa-text.h" \
+	   || test ! -f "${with_isa}/isa-insns.md"; then
+		echo "--with-isa=<directory of isa-set.h, isa-text.h and isa-insns.md> is needed" 1>&2
 		exit 1
 	fi
 	gas=yes

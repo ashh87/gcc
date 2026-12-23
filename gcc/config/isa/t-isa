@@ -1,4 +1,4 @@
-# Target `isa`: an instruction set read from two files that hls-isa wrote.
+# Target `isa`: an instruction set read from three files that hls-isa wrote.
 # Copyright (C) 2026 The authors of the HLS project.
 #
 # This file is part of a modified GCC.
@@ -29,6 +29,14 @@ s-isa-set: $(ISA_DIR)/isa-set.h
 	cp $< tmp-isa-set.h
 	$(SHELL) $(srcdir)/../move-if-change tmp-isa-set.h isa-set.h
 	$(STAMP) s-isa-set
+
+# Who includes isa-set.h may include this, and must wait for it.
+isa-set.h: | isa-text.h
+isa-text.h: s-isa-text; @true
+s-isa-text: $(ISA_DIR)/isa-text.h
+	cp $< tmp-isa-text.h
+	$(SHELL) $(srcdir)/../move-if-change tmp-isa-text.h isa-text.h
+	$(STAMP) s-isa-text
 
 # tm.h includes it.
 GTM_H += isa-set.h

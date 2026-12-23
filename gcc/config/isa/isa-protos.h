@@ -38,9 +38,13 @@ extern void isa_expand_call (rtx, rtx, rtx, bool);
 extern void isa_expand_prologue (void);
 extern void isa_expand_epilogue (isa_end);
 extern int isa_saved_registers (void);
+extern bool isa_epilogue_uses (int);
+extern const char isa_name_macro[];
 extern rtx isa_thread_pointer (void);
 extern void isa_expand_eh_return (rtx);
 extern bool isa_can_use_return_p (void);
+extern const char *isa_return_text (void);
+extern bool isa_hard_regno_rename_ok (unsigned int, unsigned int);
 extern HOST_WIDE_INT isa_initial_elimination_offset (int, int);
 extern rtx isa_return_addr (int, rtx);
 

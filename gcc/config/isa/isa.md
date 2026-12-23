@@ -19,7 +19,8 @@
 
 (define_c_enum "unspecv" [UNSPECV_BLOCKAGE UNSPECV_SET_THREAD
 			  UNSPECV_BARRIER
-			  UNSPECV_SWAP_IF])
+			  UNSPECV_SWAP_IF
+			  UNSPECV_INSTRUCTIONS])
 
 ;; Of a thread-local variable: how far it is from the thread pointer.
 (define_c_enum "unspec" [UNSPEC_THREAD_OFFSET])
@@ -346,14 +347,14 @@
 (define_insn "return"
   [(return)]
   "isa_can_use_return_p ()"
-{ return ISA_TEXT_RETURN; }
+{ return isa_return_text (); }
   [(set_attr "type" "branch")
    (set (attr "length") (const_int LENGTH_RETURN))])
 
 (define_insn "simple_return"
   [(simple_return)]
   ""
-{ return ISA_TEXT_RETURN; }
+{ return isa_return_text (); }
   [(set_attr "type" "branch")
    (set (attr "length") (const_int LENGTH_RETURN))])
 
@@ -361,7 +362,7 @@
   [(simple_return)
    (use (reg:SI RA_REGNUM))]
   ""
-{ return ISA_TEXT_RETURN; }
+{ return isa_return_text (); }
   [(set_attr "type" "branch")
    (set (attr "length") (const_int LENGTH_RETURN))])
 
@@ -398,6 +399,33 @@
   [(const_int 0)]
   ""
 { return ISA_TEXT_NOP; })
+
+;; What was stored is what is executed from now on.  If no instruction is for
+;; that, nothing is needed.
+(define_expand "clear_cache"
+  [(match_operand 0 "pmode_register_operand")
+   (match_operand 1 "pmode_register_operand")]
+  ""
+{
+#ifdef ISA_TEXT_INSTRUCTION_BARRIER
+  emit_insn (gen_isa_instruction_barrier ());
+#else
+  /* Not nothing at all, else GCC calls __clear_cache, which is this too.  */
+  emit_insn (gen_blockage ());
+#endif
+  DONE;
+})
+
+(define_insn "isa_instruction_barrier"
+  [(unspec_volatile [(const_int 0)] UNSPECV_INSTRUCTIONS)]
+  ""
+{
+#ifdef ISA_TEXT_INSTRUCTION_BARRIER
+  return ISA_TEXT_INSTRUCTION_BARRIER;
+#else
+  gcc_unreachable ();
+#endif
+})
 
 ;; Memory that others use too.  Operations on a word, if there are instructions
 ;; for them, are in isa-insns.md.  All are as strong as they can be.

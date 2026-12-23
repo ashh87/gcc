@@ -62,3 +62,13 @@ libat_unlock_1 (void *ptr)
 {
   libat_unlock_n (ptr, 1);
 }
+
+/* What GCC calls for __atomic_test_and_set on a set without atomic
+   instructions; it has no name with a size.  */
+bool isa_test_and_set (void *, int) __asm__ ("__atomic_test_and_set");
+
+bool
+isa_test_and_set (void *at, int model __attribute__ ((unused)))
+{
+  return __atomic_exchange_n ((unsigned char *) at, 1, __ATOMIC_SEQ_CST);
+}
