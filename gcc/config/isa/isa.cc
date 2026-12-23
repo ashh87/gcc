@@ -75,6 +75,26 @@ isa_option_override (void)
       sorry ("position-independent code is not supported for this target");
       flag_pic = 0;
     }
+  /* Units that take subnormal numbers for zero: constants, and the macros such
+     as __FLT_HAS_DENORM__, are the same.  */
+#ifdef ISA_FLUSHES_HF
+  static real_format half;
+  half = *REAL_MODE_FORMAT (HFmode);
+  half.has_denorm = false;
+  REAL_MODE_FORMAT (HFmode) = &half;
+#endif
+#ifdef ISA_FLUSHES_SF
+  static real_format single;
+  single = *REAL_MODE_FORMAT (SFmode);
+  single.has_denorm = false;
+  REAL_MODE_FORMAT (SFmode) = &single;
+#endif
+#ifdef ISA_FLUSHES_DF
+  static real_format twice;
+  twice = *REAL_MODE_FORMAT (DFmode);
+  twice.has_denorm = false;
+  REAL_MODE_FORMAT (DFmode) = &twice;
+#endif
 }
 
 /* Constants and addresses.  */
