@@ -1890,7 +1890,7 @@ isa-*-elf)
 	tmake_file="${tmake_file} isa/t-isa"
 	# As all tools for bare machines by now; a cross compiler cannot find out.
 	gcc_cv_initfini_array=yes
-	# To t-isa; there are no multilibs.
+	# To t-isa.
 	TM_MULTILIB_CONFIG="${with_isa}"
 	;;
 moxie-*-elf)

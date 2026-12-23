@@ -65,6 +65,11 @@ static void
 isa_option_override (void)
 {
   init_machine_status = isa_init_machine_status;
+  if (isa_is_hard && !ISA_HARD_ARGUMENTS)
+    {
+      error ("%<-mfloat-abi=hard%>: the instruction set has no such ABI");
+      isa_is_hard = 0;
+    }
   if (flag_pic)
     {
       sorry ("position-independent code is not supported for this target");
@@ -299,6 +304,20 @@ isa_legitimize_address_displacement (rtx *high, rtx *low, poly_int64 poly_offset
 void
 isa_expand_move (machine_mode mode, rtx to, rtx from)
 {
+  if (mode == HFmode && !ISA_OWN_MODE_P (mode) && REG_P (to)
+      && ISA_NUMBER_REGNO_P (REGNO (to)) && can_create_pseudo_p ()
+      && !(REG_P (from) && ISA_NUMBER_REGNO_P (REGNO (from))))
+    {
+      /* To a function: with ones above it.  */
+      rtx bits = gen_lowpart (HImode, force_reg (HFmode, from));
+      bits = expand_binop (SImode, ior_optab,
+			   convert_to_mode (SImode, bits, true),
+			   gen_int_mode (-65536, SImode), NULL_RTX, true,
+			   OPTAB_DIRECT);
+      emit_insn (gen_isa_box (to, bits));
+      return;
+    }
+
   if (!register_operand (to, mode) && !reg_or_0_operand (from, mode))
     from = force_reg (mode, from);
 
@@ -310,7 +329,7 @@ isa_expand_move (machine_mode mode, rtx to, rtx from)
       else if (mode == HFmode)
 	from = simplify_gen_subreg (HImode, from, HFmode, 0);
       gcc_assert (from && CONST_INT_P (from));
-      if (ISA_OWN_MODE_P (mode))
+      if (ISA_HELD_MODE_P (mode))
 	{
 	  machine_mode bits = mode == HFmode ? HImode : SImode;
 	  emit_move_insn (to, gen_lowpart (mode, force_reg (bits, from)));
@@ -731,6 +750,146 @@ isa_insn_cost (rtx_insn *insn, bool speed)
 /* Calls.  An argument takes registers while there are some, and may go on on
    the stack; what is larger than two registers goes by its address.  */
 
+/* In the hard ABI a floating-point number that a register holds goes in one for
+   these, while there are some.  So do two, or one and an integer, that are all
+   of a structure; and complex numbers.  */
+
+struct isa_piece
+{
+  machine_mode mode;
+  HOST_WIDE_INT offset;
+};
+
+static bool
+isa_piece_number_p (machine_mode mode)
+{
+  return (ISA_HELD_MODE_P (mode)
+	  && GET_MODE_SIZE (mode) <= (unsigned) ISA_NUMBER_BYTES);
+}
+
+/* Add what TYPE at OFFSET is made of to PIECES, of which there are COUNT.
+   Return how many there are then; -1 if they are too many or of other kinds.  */
+
+static int
+isa_add_pieces (const_tree type, HOST_WIDE_INT offset, isa_piece *pieces,
+		int count)
+{
+  machine_mode mode = TYPE_MODE (type);
+  switch (TREE_CODE (type))
+    {
+    case RECORD_TYPE:
+      if (!TYPE_SIZE (type) || TREE_CODE (TYPE_SIZE (type)) != INTEGER_CST)
+	return -1;
+      for (tree f = TYPE_FIELDS (type); f && count >= 0; f = DECL_CHAIN (f))
+	if (TREE_CODE (f) == FIELD_DECL)
+	  {
+	    if (!TYPE_P (TREE_TYPE (f)))
+	      return -1;
+	    if (DECL_SIZE (f) && integer_zerop (DECL_SIZE (f)))
+	      continue;
+	    count = isa_add_pieces (TREE_TYPE (f),
+				    offset + int_byte_position (f), pieces,
+				    count);
+	  }
+      return count;
+
+    case ARRAY_TYPE:
+      {
+	tree domain = TYPE_DOMAIN (type), size = TYPE_SIZE (type);
+	if (!size || !tree_fits_uhwi_p (TYPE_SIZE_UNIT (type)) || !domain
+	    || !TYPE_MAX_VALUE (domain)
+	    || !tree_fits_uhwi_p (TYPE_MAX_VALUE (domain)))
+	  return -1;
+	HOST_WIDE_INT each = int_size_in_bytes (TREE_TYPE (type));
+	HOST_WIDE_INT all = int_size_in_bytes (type);
+	if (each <= 0)
+	  return all == 0 ? count : -1;
+	for (HOST_WIDE_INT at = 0; at < all && count >= 0; at += each)
+	  count = isa_add_pieces (TREE_TYPE (type), offset + at, pieces, count);
+	return count;
+      }
+
+    case COMPLEX_TYPE:
+      mode = GET_MODE_INNER (mode);
+      if (count || !SCALAR_FLOAT_MODE_P (mode) || !isa_piece_number_p (mode))
+	return -1;
+      pieces[0] = { mode, offset };
+      pieces[1] = { mode, offset + (HOST_WIDE_INT) GET_MODE_SIZE (mode) };
+      return 2;
+
+    default:
+      if (count == 2
+	  || !(INTEGRAL_TYPE_P (type)
+	       ? GET_MODE_SIZE (mode) <= UNITS_PER_WORD
+	       : SCALAR_FLOAT_TYPE_P (type) && isa_piece_number_p (mode)))
+	return -1;
+      pieces[count] = { mode, offset };
+      return count + 1;
+    }
+}
+
+/* Make PIECES those of an argument or result of TYPE, or only a MODE, if it goes
+   as said above, with WORDS and NUMBERS registers left.  Return how many there
+   are, or 0.  */
+
+static int
+isa_pieces (const_tree type, machine_mode mode, int words, int numbers,
+	    isa_piece *pieces)
+{
+  int count = 0;
+  if (!isa_is_hard)
+    return 0;
+  if (type)
+    count = isa_add_pieces (type, 0, pieces, 0);
+  else if (isa_piece_number_p (mode))
+    pieces[count++] = { mode, 0 };
+  else if (GET_MODE_CLASS (mode) == MODE_COMPLEX_FLOAT
+	   && isa_piece_number_p (GET_MODE_INNER (mode)))
+    for (; count < 2; count++)
+      pieces[count] = { GET_MODE_INNER (mode),
+			count * (HOST_WIDE_INT) GET_MODE_UNIT_SIZE (mode) };
+  int of_numbers = 0;
+  for (int i = 0; i < count; i++)
+    of_numbers += SCALAR_FLOAT_MODE_P (pieces[i].mode);
+  return (count > 0 && of_numbers > 0 && of_numbers <= numbers
+	  && count - of_numbers <= words) ? count : 0;
+}
+
+/* Where they are, from the registers WORD and NUMBER on, for a value of MODE.  */
+
+static rtx
+isa_pieces_rtx (const isa_piece *pieces, int count, machine_mode mode, int word,
+		int number)
+{
+  rtx at[2];
+  for (int i = 0; i < count; i++)
+    at[i] = gen_rtx_REG (pieces[i].mode, SCALAR_FLOAT_MODE_P (pieces[i].mode)
+					 ? number++ : word++);
+  if (count == 1 && mode == pieces[0].mode)
+    return at[0];
+  rtvec all = rtvec_alloc (count);
+  for (int i = 0; i < count; i++)
+    RTVEC_ELT (all, i) = gen_rtx_EXPR_LIST (VOIDmode, at[i],
+					    GEN_INT (pieces[i].offset));
+  return gen_rtx_PARALLEL (mode, all);
+}
+
+/* The same for an argument, after those in CUM.  */
+
+static int
+isa_arg_pieces (cumulative_args_t cum, const function_arg_info &arg,
+		isa_piece *pieces)
+{
+  if (!arg.named || arg.end_marker_p ())
+    return 0;
+  CUMULATIVE_ARGS none = { 0, 0 };
+  const CUMULATIVE_ARGS *c = get_cumulative_args (cum);
+  if (!c)
+    c = &none;
+  return isa_pieces (arg.type, arg.mode, ISA_ARGUMENTS - c->words,
+		     ISA_HARD_ARGUMENTS - c->numbers, pieces);
+}
+
 static int
 isa_words (const function_arg_info &arg)
 {
@@ -764,6 +923,12 @@ isa_function_arg (cumulative_args_t cum, const function_arg_info &arg)
 {
   if (arg.end_marker_p () || isa_words (arg) == 0)
     return NULL_RTX;
+  isa_piece pieces[2];
+  if (int count = isa_arg_pieces (cum, arg, pieces))
+    return isa_pieces_rtx (pieces, count, arg.mode,
+			   ISA_FIRST_ARGUMENT + get_cumulative_args (cum)->words,
+			   ISA_FIRST_HARD_ARGUMENT
+			   + get_cumulative_args (cum)->numbers);
   int first = isa_first_word (cum, arg);
   if (first == ISA_ARGUMENTS)
     return NULL_RTX;
@@ -773,6 +938,16 @@ isa_function_arg (cumulative_args_t cum, const function_arg_info &arg)
 static void
 isa_function_arg_advance (cumulative_args_t cum, const function_arg_info &arg)
 {
+  isa_piece pieces[2];
+  if (int count = isa_arg_pieces (cum, arg, pieces))
+    {
+      for (int i = 0; i < count; i++)
+	if (SCALAR_FLOAT_MODE_P (pieces[i].mode))
+	  get_cumulative_args (cum)->numbers++;
+	else
+	  get_cumulative_args (cum)->words++;
+      return;
+    }
   get_cumulative_args (cum)->words
     = MIN (isa_first_word (cum, arg) + isa_words (arg), ISA_ARGUMENTS);
 }
@@ -780,25 +955,38 @@ isa_function_arg_advance (cumulative_args_t cum, const function_arg_info &arg)
 static int
 isa_arg_partial_bytes (cumulative_args_t cum, const function_arg_info &arg)
 {
+  isa_piece pieces[2];
+  if (isa_arg_pieces (cum, arg, pieces))
+    return 0;
   int left = ISA_ARGUMENTS - isa_first_word (cum, arg);
   return left && isa_words (arg) > left ? left * UNITS_PER_WORD : 0;
 }
 
 static bool
-isa_pass_by_reference (cumulative_args_t, const function_arg_info &arg)
+isa_pass_by_reference (cumulative_args_t cum, const function_arg_info &arg)
 {
+  isa_piece pieces[2];
+  if (isa_arg_pieces (cum, arg, pieces))
+    return false;
   return !IN_RANGE (arg.type_size_in_bytes (), 0, 2 * UNITS_PER_WORD);
 }
 
 static bool
 isa_return_in_memory (const_tree type, const_tree)
 {
+  isa_piece pieces[2];
+  if (isa_pieces (type, VOIDmode, 1, ISA_HARD_RESULTS, pieces))
+    return false;
   return !IN_RANGE (int_size_in_bytes (type), 0, ISA_RESULTS * UNITS_PER_WORD);
 }
 
 static rtx
 isa_function_value (const_tree type, const_tree function, bool)
 {
+  isa_piece pieces[2];
+  if (int count = isa_pieces (type, VOIDmode, 1, ISA_HARD_RESULTS, pieces))
+    return isa_pieces_rtx (pieces, count, TYPE_MODE (type), ISA_FIRST_RESULT,
+			   ISA_FIRST_HARD_RESULT);
   int is_unsigned = TYPE_UNSIGNED (type);
   machine_mode mode
     = promote_function_mode (type, TYPE_MODE (type), &is_unsigned,
@@ -809,13 +997,18 @@ isa_function_value (const_tree type, const_tree function, bool)
 static rtx
 isa_libcall_value (machine_mode mode, const_rtx)
 {
+  isa_piece pieces[2];
+  if (int count = isa_pieces (NULL_TREE, mode, 1, ISA_HARD_RESULTS, pieces))
+    return isa_pieces_rtx (pieces, count, mode, ISA_FIRST_RESULT,
+			   ISA_FIRST_HARD_RESULT);
   return gen_rtx_REG (mode, ISA_FIRST_RESULT);
 }
 
 static bool
 isa_function_value_regno_p (const unsigned int regno)
 {
-  return regno == ISA_FIRST_RESULT;
+  return (regno == ISA_FIRST_RESULT
+	  || (isa_is_hard && regno == ISA_FIRST_HARD_RESULT));
 }
 
 /* Save what is left of the registers just below the arguments on the stack:
@@ -1042,6 +1235,11 @@ isa_trampoline_init (rtx to, tree function, rtx chain)
 static void
 isa_conditional_register_usage (void)
 {
+  static const char kept[] = { ISA_HARD_KEPT 0 };
+  for (int i = 0; i < ISA_NUMBERS; i++)
+    if (isa_is_hard && kept[i])
+      call_used_regs[ISA_FIRST_NUMBER + i] = 0;
+
   CLEAR_HARD_REG_SET (reg_class_contents[TAIL_REGS]);
   for (int i = 0; i < ISA_REGISTERS; i++)
     if (!fixed_regs[i] && call_used_regs[i] && i != ISA_RETURN_ADDRESS
@@ -1242,6 +1440,14 @@ isa_saved_registers (void)
   for (int i = 0; i < ISA_REGISTERS; i++)
     count += (!call_used[i] || i == ISA_STACK_POINTER
 	      || i == ISA_RETURN_ADDRESS);
+  if (!isa_is_hard)
+    return count;
+  /* Those for floating-point numbers follow, aligned.  */
+  static const char kept[] = { ISA_HARD_KEPT 0 };
+  int each = CEIL (ISA_NUMBER_BYTES, UNITS_PER_WORD);
+  count = ROUND_UP (count, MAX (each, 1));
+  for (int i = 0; i < ISA_NUMBERS; i++)
+    count += kept[i] * each;
   return count;
 }
 
@@ -1639,7 +1845,7 @@ isa_expand_compare_and_swap (rtx *operands)
 static bool
 isa_modes_tieable_p (machine_mode a, machine_mode b)
 {
-  return a == b || (!ISA_OWN_MODE_P (a) && !ISA_OWN_MODE_P (b));
+  return a == b || (!ISA_HELD_MODE_P (a) && !ISA_HELD_MODE_P (b));
 }
 
 /* Registers for floating-point numbers hold one, of one format.  */
@@ -1724,7 +1930,7 @@ static bool
 isa_hard_regno_mode_ok (unsigned int regno, machine_mode mode)
 {
   if (ISA_NUMBER_REGNO_P (regno))
-    return (ISA_NUMBER_MODE_P (mode)
+    return (ISA_HELD_MODE_P (mode)
 	    && GET_MODE_SIZE (mode) <= ISA_NUMBER_BYTES);
   if (regno >= ISA_REGISTERS)
     return mode == Pmode;

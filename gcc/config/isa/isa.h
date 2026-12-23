@@ -43,10 +43,26 @@
       if (ISA_THREAD_POINTER >= 0)		\
 	builtin_define_with_int_value		\
 	  ("__isa_thread_pointer__", ISA_THREAD_POINTER); \
+      if (isa_is_hard)				\
+	builtin_define ("__isa_float_abi_hard__"); \
+      /* Of which floating-point numbers there are instructions, and how large \
+	 the registers for them are, or 0 for those for integers.  */ \
+      if (ISA_HAVE_HF)				\
+	builtin_define ("__isa_float16__");	\
+      if (ISA_HAVE_SF)				\
+	builtin_define ("__isa_float32__");	\
+      if (ISA_HAVE_DF)				\
+	builtin_define ("__isa_float64__");	\
+      if (ISA_HAVE_HF || ISA_HAVE_SF || ISA_HAVE_DF) \
+	builtin_define_with_int_value		\
+	  ("__isa_float_registers__", ISA_NUMBER_BYTES * 8); \
       builtin_assert ("cpu=isa");		\
       builtin_assert ("machine=isa");		\
     }						\
   while (0)
+
+#undef ASM_SPEC
+#define ASM_SPEC "%{mfloat-abi=*:-mfloat-abi=%*}"
 
 /* Of no C library in particular: `--specs' of one says more.  */
 #undef STARTFILE_SPEC
@@ -99,7 +115,8 @@
 
 #define ISA_FIRST_NUMBER ISA_REGISTERS
 #define ISA_NUMBER_REGNO_P(REGNO) \
-  IN_RANGE ((int) (REGNO), ISA_FIRST_NUMBER, ISA_FIRST_NUMBER + ISA_NUMBERS - 1)
+  (ISA_NUMBERS && IN_RANGE ((int) (REGNO), ISA_FIRST_NUMBER, \
+			    ISA_FIRST_NUMBER + ISA_NUMBERS - 1))
 #define ARG_POINTER_REGNUM (ISA_REGISTERS + ISA_NUMBERS)
 #define FRAME_POINTER_REGNUM (ISA_REGISTERS + ISA_NUMBERS + 1)
 #define FIRST_PSEUDO_REGISTER (ISA_REGISTERS + ISA_NUMBERS + 2)
@@ -114,6 +131,9 @@
    || ((MODE) == DFmode && ISA_HAVE_COMPARE_DF))
 /* And registers only for them?  */
 #define ISA_OWN_MODE_P(MODE) (ISA_NUMBERS && ISA_NUMBER_MODE_P (MODE))
+/* Or do these at least hold them between functions?  */
+#define ISA_HELD_MODE_P(MODE) \
+  (ISA_OWN_MODE_P (MODE) || (isa_is_hard && (MODE) == HFmode))
 #define STACK_POINTER_REGNUM ISA_STACK_POINTER
 #define HARD_FRAME_POINTER_REGNUM ISA_FRAME_POINTER
 #define STATIC_CHAIN_REGNUM ISA_STATIC_CHAIN
@@ -189,11 +209,15 @@ enum reg_class
 typedef struct
 {
   int words; /* registers for arguments that are taken */
+  int numbers; /* and those for floating-point numbers */
 } CUMULATIVE_ARGS;
 #define INIT_CUMULATIVE_ARGS(CUM, FNTYPE, LIBNAME, FNDECL, N_NAMED_ARGS) \
-  ((CUM).words = 0)
+  ((CUM).words = (CUM).numbers = 0)
 #define FUNCTION_ARG_REGNO_P(REGNO) \
-  IN_RANGE (REGNO, ISA_FIRST_ARGUMENT, ISA_FIRST_ARGUMENT + ISA_ARGUMENTS - 1)
+  (IN_RANGE (REGNO, ISA_FIRST_ARGUMENT, ISA_FIRST_ARGUMENT + ISA_ARGUMENTS - 1) \
+   || (isa_is_hard \
+       && IN_RANGE (REGNO, ISA_FIRST_HARD_ARGUMENT, \
+		    ISA_FIRST_HARD_ARGUMENT + ISA_HARD_ARGUMENTS - 1)))
 #define DEFAULT_PCC_STRUCT_RETURN 0
 #define FUNCTION_PROFILER(FILE, LABELNO) \
   sorry ("profiling is not supported for this target")

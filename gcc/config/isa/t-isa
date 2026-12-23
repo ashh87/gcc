@@ -38,6 +38,12 @@ s-isa-text: $(ISA_DIR)/isa-text.h
 	$(SHELL) $(srcdir)/../move-if-change tmp-isa-text.h isa-text.h
 	$(STAMP) s-isa-text
 
+# Libraries for each way to pass floating-point numbers, if there are two.
+ifneq ($(shell grep "ISA_HARD_ARGUMENTS [1-9]" $(ISA_DIR)/isa-set.h),)
+MULTILIB_OPTIONS = mfloat-abi=hard
+MULTILIB_DIRNAMES = hard
+endif
+
 # tm.h includes it.
 GTM_H += isa-set.h
 

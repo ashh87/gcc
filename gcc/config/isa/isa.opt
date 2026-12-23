@@ -1,0 +1,32 @@
+; Options of the target `isa`.
+; Copyright (C) 2026 The authors of the HLS project.
+;
+; This file is part of a modified GCC.
+;
+; GCC is free software; you can redistribute it and/or modify it
+; under the terms of the GNU General Public License as published
+; by the Free Software Foundation; either version 3, or (at your
+; option) any later version.
+;
+; GCC is distributed in the hope that it will be useful, but WITHOUT
+; ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+; or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public
+; License for more details.
+;
+; You should have received a copy of the GNU General Public License
+; along with GCC; see the file COPYING3.  If not see
+; <http://www.gnu.org/licenses/>.
+
+mfloat-abi=
+Target RejectNegative Joined Enum(isa_float_abi) Var(isa_is_hard) Init(0)
+-mfloat-abi=soft|hard	Pass floating-point numbers to functions in registers for integers, or in those for floating point.
+
+Enum
+Name(isa_float_abi) Type(int)
+Known ways to pass floating-point numbers (for the -mfloat-abi= option):
+
+EnumValue
+Enum(isa_float_abi) String(soft) Value(0)
+
+EnumValue
+Enum(isa_float_abi) String(hard) Value(1)

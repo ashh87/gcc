@@ -22,9 +22,10 @@
 			  UNSPECV_SWAP_IF
 			  UNSPECV_INSTRUCTIONS
 			  UNSPECV_READ_FLAGS UNSPECV_WRITE_FLAGS])
+;; In isa-insns.md there are more of these.
 
 ;; Of a thread-local variable: how far it is from the thread pointer.
-(define_c_enum "unspec" [UNSPEC_THREAD_OFFSET])
+(define_c_enum "unspec" [UNSPEC_THREAD_OFFSET UNSPEC_BOX])
 
 (include "predicates.md")
 (include "constraints.md")
@@ -67,7 +68,7 @@
 (define_insn "*mov<mode>"
   [(set (match_operand:MOVE 0 "nonimmediate_operand" "=r,r,r,r,r,m")
 	(match_operand:MOVE 1 "isa_move_operand"     " r,Z,I,U,m,rZ"))]
-  "!ISA_OWN_MODE_P (<MODE>mode)
+  "!ISA_HELD_MODE_P (<MODE>mode)
    && (register_operand (operands[0], <MODE>mode)
        || reg_or_0_operand (operands[1], <MODE>mode))"
 {
@@ -123,6 +124,42 @@
     }
 }
   [(set_attr "type" "alu,load,store,alu,alu,alu,load,store")])
+
+;; Numbers of 16 bits without instructions for them: only between functions are
+;; they in these registers, with ones above.
+(define_insn "*movhf_held"
+  [(set (match_operand:HF 0 "nonimmediate_operand" "=r, r,m, f,r,f")
+	(match_operand:HF 1 "isa_move_operand"     " rZ,m,rZ,f,f,r"))]
+  "ISA_HELD_MODE_P (HFmode) && !ISA_OWN_MODE_P (HFmode)
+   && (register_operand (operands[0], HFmode)
+       || reg_or_0_operand (operands[1], HFmode))"
+{
+  switch (which_alternative)
+    {
+    case 0:
+      if (REG_P (operands[1]))
+	return ISA_TEXT_MOVE;
+      operands[1] = const0_rtx;
+      return ISA_TEXT_SMALL;
+    case 1:
+      return ISA_LOAD_TEXT_16;
+    case 2:
+      return ISA_TEXT_STORE16;
+    case 3:
+      return ISA_TEXT_MOVE_NUMBER;
+    case 4:
+      return ISA_TEXT_TO_BITS_SF;
+    default:
+      return ISA_TEXT_FROM_BITS_SF;
+    }
+}
+  [(set_attr "type" "alu,load,store,alu,alu,alu")])
+
+(define_insn "isa_box"
+  [(set (match_operand:HF 0 "register_operand" "=f")
+	(unspec:HF [(match_operand:SI 1 "register_operand" "r")] UNSPEC_BOX))]
+  "ISA_HELD_MODE_P (HFmode)"
+{ return ISA_TEXT_FROM_BITS_SF; })
 
 (define_expand "movdf"
   [(set (match_operand:DF 0 "nonimmediate_operand")
