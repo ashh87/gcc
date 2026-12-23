@@ -51,9 +51,33 @@
 #include "cfgrtl.h"
 #include "builtins.h"
 #include "tm-constrs.h"
+#include "opts.h"
 
 /* This file should be included last.  */
 #include "target-def.h"
+
+/* How long instructions take on a processor that we can schedule for.  hls-isa
+   writes the numbers.  */
+
+struct isa_time
+{
+  unsigned short latency; /* Cycles to the first that can use the result.  */
+  unsigned short busy;    /* Cycles in which nothing can follow it.  */
+};
+
+struct isa_timing
+{
+  const char *name;
+  /* Of a jump, or a branch that is taken: the cycles that are lost.  */
+  int jump;
+  /* Latencies; 0 if there is no such instruction.  */
+  int multiply, divide, number, number_divide;
+  /* First that of a load.  */
+  isa_time times[ISA_INSTRUCTIONS + 1];
+};
+
+static const isa_timing isa_timings[] = { ISA_TIMINGS };
+static const isa_timing *isa_tune;
 
 static machine_function *
 isa_init_machine_status (void)
@@ -70,6 +94,35 @@ isa_option_override (void)
       error ("%<-mfloat-abi=hard%>: the instruction set has no such ABI");
       isa_is_hard = 0;
     }
+  isa_tune = &isa_timings[0];
+  if (isa_tune_name)
+    {
+      auto_vec<const char *> names;
+      isa_tune = NULL;
+      for (const isa_timing &timing : isa_timings)
+	{
+	  names.safe_push (timing.name);
+	  if (!strcmp (timing.name, isa_tune_name))
+	    isa_tune = &timing;
+	}
+      if (!isa_tune)
+	{
+	  char *list;
+	  const char *hint
+	    = candidates_list_and_hint (isa_tune_name, list, names);
+	  error ("no processor %qs for %<-mtune=%>", isa_tune_name);
+	  if (hint)
+	    inform (UNKNOWN_LOCATION, "there are: %s; did you mean %qs?", list,
+		    hint);
+	  else
+	    inform (UNKNOWN_LOCATION, "there are: %s", list);
+	  XDELETEVEC (list);
+	  isa_tune = &isa_timings[0];
+	}
+    }
+  /* What is moved up to wait for less must not cost registers.  */
+  SET_OPTION_IF_UNSET (&global_options, &global_options_set,
+		       flag_sched_pressure, 1);
   if (flag_pic)
     {
       sorry ("position-independent code is not supported for this target");
@@ -684,6 +737,43 @@ isa_output_branch (rtx_insn *insn, rtx *operands)
 
 /* Costs.  */
 
+/* The timing of INSN; of the slowest if it is several.  */
+
+static isa_time
+isa_time_of (rtx_insn *insn)
+{
+  if (recog_memoized (insn) < 0)
+    return { 1, 0 };
+  int i = get_attr_instruction (insn);
+  gcc_checking_assert (i <= ISA_INSTRUCTIONS);
+  if (i)
+    return isa_tune->times[i];
+  return get_attr_type (insn) == TYPE_LOAD ? isa_tune->times[0]
+					   : isa_time { 1, 0 };
+}
+
+/* TARGET_SCHED_ADJUST_COST: how many cycles after DEP_INSN one can be issued that
+   needs its result.  For those in which nothing can follow it, it does not matter
+   what comes next.  */
+
+static int
+isa_sched_adjust_cost (rtx_insn *, int dep_type, rtx_insn *dep_insn, int cost,
+		       unsigned int)
+{
+  if (dep_type != REG_DEP_TRUE || cost == 0)
+    return cost;
+  isa_time time = isa_time_of (dep_insn);
+  return MIN (time.latency - time.busy, LONGEST);
+}
+
+/* BRANCH_COST: every other branch is taken.  */
+
+int
+isa_branch_cost (bool speed)
+{
+  return speed ? 1 + isa_tune->jump / 2 : 2;
+}
+
 static bool
 isa_rtx_costs (rtx x, machine_mode mode, int outer_code, int, int *total,
 	       bool speed)
@@ -695,11 +785,11 @@ isa_rtx_costs (rtx x, machine_mode mode, int outer_code, int, int *total,
       case MINUS:
       case MULT:
       case FMA:
-	*total = COSTS_N_INSNS (speed ? 4 : 1);
+	*total = COSTS_N_INSNS (speed ? isa_tune->number : 1);
 	return false;
       case DIV:
       case SQRT:
-	*total = COSTS_N_INSNS (speed ? 20 : 1);
+	*total = COSTS_N_INSNS (speed ? isa_tune->number_divide : 1);
 	return false;
       default:
 	break;
@@ -723,7 +813,7 @@ isa_rtx_costs (rtx x, machine_mode mode, int outer_code, int, int *total,
       if (optab_handler (smul_optab, SImode) == CODE_FOR_nothing)
 	*total = COSTS_N_INSNS (speed ? 30 : 4);
       else
-	*total = COSTS_N_INSNS (speed ? 4 : 1);
+	*total = COSTS_N_INSNS (speed ? isa_tune->multiply : 1);
       if (GET_MODE_SIZE (mode) > UNITS_PER_WORD)
 	*total *= 3;
       return false;
@@ -731,7 +821,8 @@ isa_rtx_costs (rtx x, machine_mode mode, int outer_code, int, int *total,
     case UDIV:
     case MOD:
     case UMOD:
-      *total = COSTS_N_INSNS (speed ? 30 : 4);
+      *total = COSTS_N_INSNS (!speed ? 4 : isa_tune->divide ? isa_tune->divide
+				  : 30);
       return false;
     default:
       return false;
@@ -749,15 +840,11 @@ isa_insn_cost (rtx_insn *insn, bool speed)
   switch (get_attr_type (insn))
     {
     case TYPE_MUL:
-      return COSTS_N_INSNS (speed ? 4 : 1);
     case TYPE_DIV:
-      return COSTS_N_INSNS (speed ? 30 : 1);
     case TYPE_FLOAT:
-      return COSTS_N_INSNS (speed ? 4 : 1);
     case TYPE_FDIV:
-      return COSTS_N_INSNS (speed ? 20 : 1);
     case TYPE_LOAD:
-      return COSTS_N_INSNS (speed ? 2 : 1);
+      return COSTS_N_INSNS (speed ? isa_time_of (insn).latency : 1);
     case TYPE_TWO:
       return COSTS_N_INSNS (2);
     case TYPE_MANY:
@@ -2000,6 +2087,8 @@ isa_c_mode_for_floating_type (enum tree_index ti)
 #define TARGET_MIN_ANCHOR_OFFSET (ISA_OFFSET_MIN / 2)
 #undef TARGET_MAX_ANCHOR_OFFSET
 #define TARGET_MAX_ANCHOR_OFFSET (ISA_OFFSET_MAX / 2)
+#undef TARGET_SCHED_ADJUST_COST
+#define TARGET_SCHED_ADJUST_COST isa_sched_adjust_cost
 #undef TARGET_INSN_COST
 #define TARGET_INSN_COST isa_insn_cost
 #undef TARGET_ADDRESS_COST

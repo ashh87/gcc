@@ -30,11 +30,24 @@
 (include "predicates.md")
 (include "constraints.md")
 
+;; Of what the scheduler waits for, in cycles.
+(define_constants [(LONGEST 63)])
+
 ;; In bytes.
 (define_attr "length" "" (const_int LENGTH))
 (define_attr "type" "alu,mul,div,load,store,atomic,branch,call,two,many,
    float,fdiv"
   (const_string "alu"))
+;; Which instruction of the set it is, from 1; 0 if that is for its type to say.
+(define_attr "instruction" "" (const_int 0))
+;; One is issued per cycle.  How long they take isa_sched_adjust_cost says, as it
+;; depends on -mtune.
+(define_automaton "isa")
+(define_cpu_unit "isa_core" "isa")
+(define_insn_reservation "isa_any" 1 (eq_attr "type" "!div,fdiv") "isa_core")
+;; As long as the scheduler can wait for anything: its queue depends on it.
+(define_insn_reservation "isa_long" LONGEST (eq_attr "type" "div,fdiv")
+  "isa_core")
 (define_asm_attributes
   [(set (attr "length") (const_int LENGTH_ASM)) (set_attr "type" "many")])
 
