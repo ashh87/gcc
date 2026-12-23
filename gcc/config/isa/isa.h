@@ -94,35 +94,59 @@
 #undef WCHAR_TYPE_SIZE
 #define WCHAR_TYPE_SIZE 32
 
-/* Registers: those of the set, then two that are gone in the end.  */
+/* Registers: those of the set, those only for floating-point numbers if it has
+   any, then two that are gone in the end.  */
 
-#define ARG_POINTER_REGNUM ISA_REGISTERS
-#define FRAME_POINTER_REGNUM (ISA_REGISTERS + 1)
-#define FIRST_PSEUDO_REGISTER (ISA_REGISTERS + 2)
+#define ISA_FIRST_NUMBER ISA_REGISTERS
+#define ISA_NUMBER_REGNO_P(REGNO) \
+  IN_RANGE ((int) (REGNO), ISA_FIRST_NUMBER, ISA_FIRST_NUMBER + ISA_NUMBERS - 1)
+#define ARG_POINTER_REGNUM (ISA_REGISTERS + ISA_NUMBERS)
+#define FRAME_POINTER_REGNUM (ISA_REGISTERS + ISA_NUMBERS + 1)
+#define FIRST_PSEUDO_REGISTER (ISA_REGISTERS + ISA_NUMBERS + 2)
+
+/* Are there instructions for floating-point numbers of this mode?  */
+#define ISA_NUMBER_MODE_P(MODE) \
+  (((MODE) == HFmode && ISA_HAVE_HF) || ((MODE) == SFmode && ISA_HAVE_SF) \
+   || ((MODE) == DFmode && ISA_HAVE_DF))
+#define ISA_COMPARE_MODE_P(MODE) \
+  (((MODE) == HFmode && ISA_HAVE_COMPARE_HF) \
+   || ((MODE) == SFmode && ISA_HAVE_COMPARE_SF) \
+   || ((MODE) == DFmode && ISA_HAVE_COMPARE_DF))
+/* And registers only for them?  */
+#define ISA_OWN_MODE_P(MODE) (ISA_NUMBERS && ISA_NUMBER_MODE_P (MODE))
 #define STACK_POINTER_REGNUM ISA_STACK_POINTER
 #define HARD_FRAME_POINTER_REGNUM ISA_FRAME_POINTER
 #define STATIC_CHAIN_REGNUM ISA_STATIC_CHAIN
 
-#define REGISTER_NAMES { ISA_REGISTER_NAMES, "?ap", "?fp" }
-#define ADDITIONAL_REGISTER_NAMES { ISA_MORE_NAMES }
-#define FIXED_REGISTERS { ISA_FIXED, 1, 1 }
-#define CALL_USED_REGISTERS { ISA_CALL_USED, 1, 1 }
+#define REGISTER_NAMES { ISA_REGISTER_NAMES, ISA_NUMBER_NAMES "?ap", "?fp" }
+#define ADDITIONAL_REGISTER_NAMES { ISA_MORE_NAMES ISA_NUMBER_MORE_NAMES }
+#define FIXED_REGISTERS { ISA_FIXED, ISA_NUMBER_FIXED 1, 1 }
+#define CALL_USED_REGISTERS { ISA_CALL_USED, ISA_NUMBER_CALL_USED 1, 1 }
 #define REG_ALLOC_ORDER \
-  { ISA_ALLOCATION_ORDER, ARG_POINTER_REGNUM, FRAME_POINTER_REGNUM }
+  { ISA_ALLOCATION_ORDER, ISA_NUMBER_ORDER ARG_POINTER_REGNUM, FRAME_POINTER_REGNUM }
 
 /* TAIL_REGS, which isa_conditional_register_usage fills: where the address of a
    function may be when our frame is gone.  */
-enum reg_class { NO_REGS, TAIL_REGS, GENERAL_REGS, ALL_REGS, LIM_REG_CLASSES };
+enum reg_class
+{
+  NO_REGS, TAIL_REGS, GENERAL_REGS, NUMBER_REGS, ALL_REGS, LIM_REG_CLASSES
+};
 #define N_REG_CLASSES ((int) LIM_REG_CLASSES)
-#define REG_CLASS_NAMES { "NO_REGS", "TAIL_REGS", "GENERAL_REGS", "ALL_REGS" }
+#define REG_CLASS_NAMES \
+  { "NO_REGS", "TAIL_REGS", "GENERAL_REGS", "NUMBER_REGS", "ALL_REGS" }
 #if ISA_REGISTERS > 32
 #error more than 32 registers need REG_CLASS_CONTENTS of more words
 #endif
-#define ISA_ALL_REGISTERS 0xffffffffu, 0xffffffffu
+#if ISA_NUMBERS /* 32 of each */
 #define REG_CLASS_CONTENTS \
-  { { 0, 0 }, { 0, 0 }, { ISA_ALL_REGISTERS }, { ISA_ALL_REGISTERS } }
+  { { 0, 0, 0 }, { 0, 0, 0 }, { ~0u, 0, 3 }, { 0, ~0u, 0 }, { ~0u, ~0u, 3 } }
+#else
+#define REG_CLASS_CONTENTS \
+  { { 0, 0 }, { 0, 0 }, { ~0u, ~0u }, { 0, 0 }, { ~0u, ~0u } }
+#endif
 #define REGNO_REG_CLASS(REGNO) \
-  (TEST_HARD_REG_BIT (reg_class_contents[TAIL_REGS], REGNO) \
+  (ISA_NUMBER_REGNO_P (REGNO) ? NUMBER_REGS \
+   : TEST_HARD_REG_BIT (reg_class_contents[TAIL_REGS], REGNO) \
    ? TAIL_REGS : GENERAL_REGS)
 #define BASE_REG_CLASS GENERAL_REGS
 #define INDEX_REG_CLASS NO_REGS

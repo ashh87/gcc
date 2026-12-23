@@ -20,7 +20,8 @@
 (define_c_enum "unspecv" [UNSPECV_BLOCKAGE UNSPECV_SET_THREAD
 			  UNSPECV_BARRIER
 			  UNSPECV_SWAP_IF
-			  UNSPECV_INSTRUCTIONS])
+			  UNSPECV_INSTRUCTIONS
+			  UNSPECV_READ_FLAGS UNSPECV_WRITE_FLAGS])
 
 ;; Of a thread-local variable: how far it is from the thread pointer.
 (define_c_enum "unspec" [UNSPEC_THREAD_OFFSET])
@@ -30,15 +31,19 @@
 
 ;; In bytes.
 (define_attr "length" "" (const_int LENGTH))
-(define_attr "type" "alu,mul,div,load,store,atomic,branch,call,two,many"
+(define_attr "type" "alu,mul,div,load,store,atomic,branch,call,two,many,
+   float,fdiv"
   (const_string "alu"))
 (define_asm_attributes
-  [(set (attr "length") (const_int LENGTH)) (set_attr "type" "many")])
+  [(set (attr "length") (const_int LENGTH_ASM)) (set_attr "type" "many")])
 
 (define_mode_iterator SHORT [QI HI])
 (define_mode_iterator WHOLE [QI HI SI])
-(define_mode_iterator MOVE [QI HI SI SF])
-(define_mode_attr bits [(QI "8") (HI "16") (SI "32") (SF "32")])
+(define_mode_iterator MOVE [QI HI SI HF SF])
+(define_mode_attr bits [(QI "8") (HI "16") (SI "32") (HF "16") (SF "32")])
+;; Floating-point numbers, and those of which the bits fit an integer.
+(define_mode_iterator NUMBER [HF SF DF])
+(define_mode_iterator SMALL [HF SF])
 (define_code_iterator any_extend [sign_extend zero_extend])
 (define_code_attr extend [(sign_extend "extend") (zero_extend "zero_extend")])
 (define_code_attr SU [(sign_extend "S") (zero_extend "U")])
@@ -62,8 +67,9 @@
 (define_insn "*mov<mode>"
   [(set (match_operand:MOVE 0 "nonimmediate_operand" "=r,r,r,r,r,m")
 	(match_operand:MOVE 1 "isa_move_operand"     " r,Z,I,U,m,rZ"))]
-  "register_operand (operands[0], <MODE>mode)
-   || reg_or_0_operand (operands[1], <MODE>mode)"
+  "!ISA_OWN_MODE_P (<MODE>mode)
+   && (register_operand (operands[0], <MODE>mode)
+       || reg_or_0_operand (operands[1], <MODE>mode))"
 {
   switch (which_alternative)
     {
@@ -83,6 +89,115 @@
     }
 }
   [(set_attr "type" "alu,alu,alu,alu,load,store")])
+
+;; Floating-point numbers that have registers of their own.
+
+(define_insn "*mov<mode>_number"
+  [(set (match_operand:SMALL 0 "nonimmediate_operand" "=f,f,m,f, *r,*r, *r,*m")
+	(match_operand:SMALL 1 "isa_move_operand"     " f,m,f,rZ,f, *rZ,*m,*rZ"))]
+  "ISA_OWN_MODE_P (<MODE>mode)
+   && (register_operand (operands[0], <MODE>mode)
+       || reg_or_0_operand (operands[1], <MODE>mode))"
+{
+  switch (which_alternative)
+    {
+    case 0:
+      return ISA_TEXT_MOVE_NUMBER;
+    case 1:
+      return ISA_TEXT_LOAD_<MODE>;
+    case 2:
+      return ISA_TEXT_STORE_<MODE>;
+    case 3:
+      return ISA_TEXT_FROM_BITS_<MODE>;
+    case 4:
+      return ISA_TEXT_TO_BITS_<MODE>;
+    case 5:
+      if (REG_P (operands[1]))
+	return ISA_TEXT_MOVE;
+      operands[1] = const0_rtx;
+      return ISA_TEXT_SMALL;
+    case 6:
+      return ISA_LOAD_TEXT_<bits>;
+    default:
+      return ISA_TEXT_STORE<bits>;
+    }
+}
+  [(set_attr "type" "alu,load,store,alu,alu,alu,load,store")])
+
+(define_expand "movdf"
+  [(set (match_operand:DF 0 "nonimmediate_operand")
+	(match_operand:DF 1 "general_operand"))]
+  "ISA_OWN_MODE_P (DFmode)"
+{
+  isa_expand_move (DFmode, operands[0], operands[1]);
+  DONE;
+})
+
+(define_insn_and_split "*movdf_number"
+  [(set (match_operand:DF 0 "nonimmediate_operand" "=f,f,m,*r, *r,*m")
+	(match_operand:DF 1 "isa_move_operand"     " f,m,f,*rZ,*m,*rZ"))]
+  "ISA_OWN_MODE_P (DFmode)
+   && (register_operand (operands[0], DFmode)
+       || reg_or_0_operand (operands[1], DFmode))"
+{
+  switch (which_alternative)
+    {
+    case 0:
+      return ISA_TEXT_MOVE_NUMBER;
+    case 1:
+      return ISA_TEXT_LOAD_DF;
+    case 2:
+      return ISA_TEXT_STORE_DF;
+    default:
+      return "#";
+    }
+}
+  "&& reload_completed && isa_split_pair_p (operands)"
+  [(set (match_dup 2) (match_dup 3))
+   (set (match_dup 4) (match_dup 5))]
+{ isa_split_pair (operands); }
+  [(set_attr "type" "alu,load,store,two,two,two")
+   (set (attr "length") (if_then_else (eq_attr "type" "two")
+				      (const_int LENGTH_TWO)
+				      (const_int LENGTH)))])
+
+;; Comparisons are of three kinds; others are made from them.
+(define_expand "cstore<mode>4"
+  [(set (match_operand:SI 0 "register_operand")
+	(match_operator:SI 1 "comparison_operator"
+	  [(match_operand:NUMBER 2 "register_operand")
+	   (match_operand:NUMBER 3 "register_operand")]))]
+  "ISA_COMPARE_MODE_P (<MODE>mode)"
+{
+  isa_expand_number_cstore (operands);
+  DONE;
+})
+
+(define_expand "cbranch<mode>4"
+  [(set (pc)
+	(if_then_else (match_operator 0 "comparison_operator"
+			[(match_operand:NUMBER 1 "register_operand")
+			 (match_operand:NUMBER 2 "register_operand")])
+		      (label_ref (match_operand 3 ""))
+		      (pc)))]
+  "ISA_COMPARE_MODE_P (<MODE>mode)"
+{
+  isa_expand_number_cbranch (operands);
+  DONE;
+})
+
+;; What handlers of interrupts keep.
+(define_insn "isa_read_flags"
+  [(set (match_operand:SI 0 "register_operand" "=r")
+	(unspec_volatile:SI [(const_int 0)] UNSPECV_READ_FLAGS))]
+  "ISA_HAVE_FLAGS"
+{ return ISA_TEXT_READ_FLAGS; })
+
+(define_insn "isa_write_flags"
+  [(unspec_volatile [(match_operand:SI 0 "register_operand" "r")]
+		    UNSPECV_WRITE_FLAGS)]
+  "ISA_HAVE_FLAGS"
+{ return ISA_TEXT_WRITE_FLAGS; })
 
 ;; An address: the upper part of it, then the rest, which may instead be the
 ;; offset of a load or store.

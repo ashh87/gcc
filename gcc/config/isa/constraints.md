@@ -48,3 +48,8 @@
 (define_constraint "S"
   "The name of a function."
   (match_code "symbol_ref"))
+;; Those of their own, or the same as for integers.
+(define_register_constraint "f"
+  "ISA_NUMBERS ? NUMBER_REGS
+   : ISA_HAVE_HF || ISA_HAVE_SF || ISA_HAVE_DF ? GENERAL_REGS : NO_REGS"
+  "A register for floating-point numbers.")

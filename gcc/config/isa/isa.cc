@@ -151,7 +151,7 @@ isa_legitimate_constant_p (machine_mode mode, rtx x)
     case CONST_INT:
       return true;
     case CONST_DOUBLE:
-      return mode == SFmode || x == CONST0_RTX (mode);
+      return mode == SFmode || mode == HFmode || x == CONST0_RTX (mode);
     default:
       return isa_symbolic_p (x);
     }
@@ -307,7 +307,15 @@ isa_expand_move (machine_mode mode, rtx to, rtx from)
       /* Its bits, as a number.  */
       if (mode == SFmode)
 	from = simplify_gen_subreg (SImode, from, SFmode, 0);
+      else if (mode == HFmode)
+	from = simplify_gen_subreg (HImode, from, HFmode, 0);
       gcc_assert (from && CONST_INT_P (from));
+      if (ISA_OWN_MODE_P (mode))
+	{
+	  machine_mode bits = mode == HFmode ? HImode : SImode;
+	  emit_move_insn (to, gen_lowpart (mode, force_reg (bits, from)));
+	  return;
+	}
       to = gen_lowpart (SImode, to);
       mode = SImode;
     }
@@ -336,6 +344,37 @@ isa_expand_pair (rtx to, rtx low, rtx high)
   emit_clobber (to);
   emit_move_insn (gen_lowpart (SImode, to), low);
   emit_move_insn (gen_highpart (SImode, to), high);
+}
+
+/* Does the move of a double in OPERANDS not use a register for floating-point
+   numbers, so that it is of two words?  */
+
+bool
+isa_split_pair_p (rtx *operands)
+{
+  for (int i = 0; i < 2; i++)
+    if (REG_P (operands[i]) && ISA_NUMBER_REGNO_P (REGNO (operands[i])))
+      return false;
+  return true;
+}
+
+/* Make operands 2 to 5 the moves of the words, in an order in which the first
+   leaves the second what it needs.  */
+
+void
+isa_split_pair (rtx *operands)
+{
+  rtx to[2], from[2];
+  for (int i = 0; i < 2; i++)
+    {
+      to[i] = operand_subword (operands[0], i, 1, DFmode);
+      from[i] = operand_subword (operands[1], i, 1, DFmode);
+    }
+  int first = REG_P (to[0]) && reg_overlap_mentioned_p (to[0], from[1]);
+  operands[2] = to[first];
+  operands[3] = from[first];
+  operands[4] = to[!first];
+  operands[5] = from[!first];
 }
 
 /* Emit TO = FROM if that is one instruction.  */
@@ -428,6 +467,82 @@ isa_expand_cstore (rtx *operands)
   if (one != to)
     emit_move_insn (to, one);
   return true;
+}
+
+/* TO = A CODE B for floating-point numbers, or the opposite: then the result is
+   true.  */
+
+static bool
+isa_compare_numbers (rtx to, rtx_code code, rtx a, rtx b)
+{
+  auto set = [] (rtx to, rtx_code code, rtx a, rtx b)
+    {
+      emit_insn (gen_rtx_SET (to, gen_rtx_fmt_ee (code, SImode, a, b)));
+    };
+  auto both = [&] (rtx_code of, rtx a, rtx b, rtx c, rtx d, optab with)
+    {
+      rtx x = gen_reg_rtx (SImode), y = gen_reg_rtx (SImode);
+      set (x, of, a, b);
+      set (y, of, c, d);
+      rtx all = expand_binop (SImode, with, x, y, to, 1, OPTAB_DIRECT);
+      if (all != to)
+	emit_move_insn (to, all);
+    };
+  switch (code)
+    {
+    case EQ:
+    case NE:
+      set (to, EQ, a, b);
+      return code == NE;
+    case LT:
+    case UNGE:
+      set (to, LT, a, b);
+      return code == UNGE;
+    case LE:
+    case UNGT:
+      set (to, LE, a, b);
+      return code == UNGT;
+    case GT:
+    case UNLE:
+      set (to, LT, b, a);
+      return code == UNLE;
+    case GE:
+    case UNLT:
+      set (to, LE, b, a);
+      return code == UNLT;
+    case ORDERED:
+    case UNORDERED:
+      both (EQ, a, a, b, b, and_optab);
+      return code == UNORDERED;
+    case LTGT:
+    case UNEQ:
+      both (LT, a, b, b, a, ior_optab);
+      return code == UNEQ;
+    default:
+      gcc_unreachable ();
+    }
+}
+
+void
+isa_expand_number_cstore (rtx *operands)
+{
+  rtx to = gen_reg_rtx (SImode);
+  if (isa_compare_numbers (to, GET_CODE (operands[1]), operands[2], operands[3]))
+    to = expand_binop (SImode, xor_optab, to, const1_rtx, operands[0], 1,
+		       OPTAB_WIDEN);
+  if (to != operands[0])
+    emit_move_insn (operands[0], to);
+}
+
+void
+isa_expand_number_cbranch (rtx *operands)
+{
+  rtx is = gen_reg_rtx (SImode);
+  rtx_code code = (isa_compare_numbers (is, GET_CODE (operands[0]), operands[1],
+					operands[2])
+		   ? EQ : NE);
+  rtx test = gen_rtx_fmt_ee (code, VOIDmode, is, const0_rtx);
+  emit_jump_insn (gen_cbranchsi4 (test, is, const0_rtx, operands[3]));
 }
 
 static const struct
@@ -534,6 +649,22 @@ static bool
 isa_rtx_costs (rtx x, machine_mode mode, int outer_code, int, int *total,
 	       bool speed)
 {
+  if (ISA_NUMBER_MODE_P (mode))
+    switch (GET_CODE (x))
+      {
+      case PLUS:
+      case MINUS:
+      case MULT:
+      case FMA:
+	*total = COSTS_N_INSNS (speed ? 4 : 1);
+	return false;
+      case DIV:
+      case SQRT:
+	*total = COSTS_N_INSNS (speed ? 20 : 1);
+	return false;
+      default:
+	break;
+      }
   switch (GET_CODE (x))
     {
     case CONST_INT:
@@ -582,6 +713,10 @@ isa_insn_cost (rtx_insn *insn, bool speed)
       return COSTS_N_INSNS (speed ? 4 : 1);
     case TYPE_DIV:
       return COSTS_N_INSNS (speed ? 30 : 1);
+    case TYPE_FLOAT:
+      return COSTS_N_INSNS (speed ? 4 : 1);
+    case TYPE_FDIV:
+      return COSTS_N_INSNS (speed ? 20 : 1);
     case TYPE_LOAD:
       return COSTS_N_INSNS (speed ? 2 : 1);
     case TYPE_TWO:
@@ -1009,7 +1144,28 @@ isa_large_locals_p (void)
   HOST_WIDE_INT size = (isa_stack_align (crtl->outgoing_args_size)
 			+ isa_stack_align (get_frame_size ()));
   /* The rest is the saved registers.  */
-  return size + 2 * ISA_REGISTERS * UNITS_PER_WORD > ISA_ADD_MAX;
+  return (size + 2 * ISA_REGISTERS * UNITS_PER_WORD
+	  + ISA_NUMBERS * ISA_NUMBER_BYTES > ISA_ADD_MAX);
+}
+
+/* Is it a handler that may change the flags of floating point?  */
+
+static bool
+isa_keeps_flags_p (void)
+{
+  if (!ISA_HAVE_FLAGS || !isa_handler_p ())
+    return false;
+  if (!crtl->is_leaf)
+    return true;
+  for (rtx_insn *insn = get_insns (); insn; insn = NEXT_INSN (insn))
+    if (NONDEBUG_INSN_P (insn)
+	&& (extract_asm_operands (PATTERN (insn))
+	    || GET_CODE (PATTERN (insn)) == ASM_INPUT
+	    || (recog_memoized (insn) >= 0
+		&& (get_attr_type (insn) == TYPE_FLOAT
+		    || get_attr_type (insn) == TYPE_FDIV))))
+      return true;
+  return false;
 }
 
 static bool
@@ -1022,13 +1178,14 @@ isa_saved_p (int regno)
   if (regno == ISA_RETURN_ADDRESS)
     return (df_regs_ever_live_p (regno) || crtl->calls_eh_return
 	    || (isa_handler_p () && !crtl->is_leaf));
-  if (fixed_regs[regno] || regno >= ISA_REGISTERS)
+  if (fixed_regs[regno] || regno >= ISA_REGISTERS + ISA_NUMBERS)
     return false;
   /* What a handler interrupts knows nothing of it.  */
   if (isa_handler_p ())
     return (df_regs_ever_live_p (regno)
 	    || (!crtl->is_leaf && call_used_or_fixed_reg_p (regno))
-	    || (regno == ISA_TEMPORARY && isa_large_locals_p ()));
+	    || (regno == ISA_TEMPORARY
+		&& (isa_large_locals_p () || isa_keeps_flags_p ())));
   return df_regs_ever_live_p (regno) && !call_used_or_fixed_reg_p (regno);
 }
 
@@ -1038,10 +1195,16 @@ isa_compute_frame (void)
   isa_frame f;
   f.locals = (isa_stack_align (crtl->outgoing_args_size)
 	      + isa_stack_align (get_frame_size ()));
-  int count = 0;
+  int count = isa_keeps_flags_p (), numbers = 0;
   for (int regno = 0; regno < ISA_REGISTERS; regno++)
     count += isa_saved_p (regno);
+  for (int i = 0; i < ISA_NUMBERS; i++)
+    numbers += isa_saved_p (ISA_FIRST_NUMBER + i);
   f.saved = isa_stack_align (count * UNITS_PER_WORD);
+  if (numbers)
+    f.saved = isa_stack_align (ROUND_UP (count * UNITS_PER_WORD,
+					 ISA_NUMBER_BYTES)
+			       + numbers * ISA_NUMBER_BYTES);
   f.above = isa_stack_align (cfun->machine->varargs_size
 			     + crtl->args.pretend_args_size);
   return f;
@@ -1107,14 +1270,36 @@ isa_adjust_stack (HOST_WIDE_INT bytes, bool is_related)
     }
 }
 
+/* Save the flags of floating point at sp + AT, or write them again.  */
+
+static void
+isa_move_flags (HOST_WIDE_INT at, bool is_save)
+{
+  rtx reg = gen_rtx_REG (SImode, ISA_TEMPORARY);
+  rtx mem = gen_frame_mem (SImode, plus_constant (Pmode, stack_pointer_rtx, at));
+  if (is_save)
+    emit_insn (gen_isa_read_flags (reg));
+  emit_move_insn (is_save ? mem : reg, is_save ? reg : mem);
+  if (!is_save)
+    emit_insn (gen_isa_write_flags (reg));
+}
+
 /* Save the registers, or load them again; they end at sp + TOP, and CFA is the
    offset of our caller's stack pointer.  The return address is the last, where
-   isa_expand_eh_return can find it.  */
+   isa_expand_eh_return can find it.  Below them are the flags of floating
+   point, then the registers for its numbers.  */
 
 static void
 isa_move_saved (HOST_WIDE_INT top, HOST_WIDE_INT cfa, bool is_save,
 		bool with_eh_data)
 {
+  if (!is_save && isa_keeps_flags_p ())
+    {
+      int count = 1;
+      for (int regno = 0; regno < ISA_REGISTERS; regno++)
+	count += isa_saved_p (regno);
+      isa_move_flags (top - count * UNITS_PER_WORD, false);
+    }
   for (int i = -1; i < ISA_REGISTERS; i++)
     if (i != ISA_RETURN_ADDRESS
 	&& isa_saved_p (i < 0 ? ISA_RETURN_ADDRESS : i))
@@ -1135,6 +1320,26 @@ isa_move_saved (HOST_WIDE_INT top, HOST_WIDE_INT cfa, bool is_save,
 	if (regno == HARD_FRAME_POINTER_REGNUM && frame_pointer_needed)
 	  add_reg_note (insn, REG_CFA_DEF_CFA,
 			plus_constant (Pmode, stack_pointer_rtx, cfa));
+      }
+
+  if (is_save && isa_keeps_flags_p ())
+    isa_move_flags (top - UNITS_PER_WORD, true);
+  if (isa_keeps_flags_p ())
+    top -= UNITS_PER_WORD;
+  top = ROUND_DOWN (top, MAX (ISA_NUMBER_BYTES, 1));
+  machine_mode mode = ISA_NUMBER_BYTES == 8 ? DFmode : SFmode;
+  for (int i = 0; i < ISA_NUMBERS; i++)
+    if (isa_saved_p (ISA_FIRST_NUMBER + i))
+      {
+	top -= ISA_NUMBER_BYTES;
+	rtx reg = gen_rtx_REG (mode, ISA_FIRST_NUMBER + i);
+	rtx mem = gen_frame_mem (mode, plus_constant (Pmode, stack_pointer_rtx,
+						      top));
+	rtx_insn *insn = is_save ? emit_move_insn (mem, reg)
+				 : emit_move_insn (reg, mem);
+	RTX_FRAME_RELATED_P (insn) = 1;
+	if (!is_save)
+	  add_reg_note (insn, REG_CFA_RESTORE, reg);
       }
 }
 
@@ -1432,9 +1637,85 @@ isa_expand_compare_and_swap (rtx *operands)
 /* Registers.  */
 
 static bool
-isa_modes_tieable_p (machine_mode, machine_mode)
+isa_modes_tieable_p (machine_mode a, machine_mode b)
 {
-  return true;
+  return a == b || (!ISA_OWN_MODE_P (a) && !ISA_OWN_MODE_P (b));
+}
+
+/* Registers for floating-point numbers hold one, of one format.  */
+
+static bool
+isa_can_change_mode_class (machine_mode from, machine_mode to, reg_class_t c)
+{
+  return from == to || !reg_classes_intersect_p (NUMBER_REGS, c);
+}
+
+static unsigned int
+isa_hard_regno_nregs (unsigned int regno, machine_mode mode)
+{
+  return (ISA_NUMBER_REGNO_P (regno)
+	  ? 1 : CEIL (GET_MODE_SIZE (mode), UNITS_PER_WORD));
+}
+
+/* No instruction moves the bits of larger numbers.  */
+
+static bool
+isa_secondary_memory_needed (machine_mode mode, reg_class_t a, reg_class_t b)
+{
+  return (GET_MODE_SIZE (mode) > UNITS_PER_WORD
+	  && (a == NUMBER_REGS) != (b == NUMBER_REGS));
+}
+
+static int
+isa_register_move_cost (machine_mode mode, reg_class_t a, reg_class_t b)
+{
+  int words = CEIL (GET_MODE_SIZE (mode), UNITS_PER_WORD);
+  if (a == NUMBER_REGS && b == NUMBER_REGS)
+    return 2;
+  if (reg_classes_intersect_p (NUMBER_REGS, a)
+      || reg_classes_intersect_p (NUMBER_REGS, b))
+    return words > 1 ? 12 : 4;
+  return 2 * words;
+}
+
+/* Constants other than zero come from memory, or through an integer.  */
+
+static reg_class_t
+isa_preferred_reload_class (rtx x, reg_class_t c)
+{
+  return CONST_DOUBLE_P (x) && c == NUMBER_REGS ? NO_REGS : c;
+}
+
+/* _Float16 is there for all, with functions if there are no instructions.  */
+
+static bool
+isa_scalar_mode_supported_p (scalar_mode mode)
+{
+  return mode == HFmode || default_scalar_mode_supported_p (mode);
+}
+
+static bool
+isa_libgcc_floating_mode_supported_p (scalar_float_mode mode)
+{
+  return (mode == HFmode
+	  || default_libgcc_floating_mode_supported_p (mode));
+}
+
+static enum flt_eval_method
+isa_excess_precision (enum excess_precision_type type)
+{
+  switch (type)
+    {
+    case EXCESS_PRECISION_TYPE_FAST:
+    case EXCESS_PRECISION_TYPE_STANDARD:
+      return (ISA_HAVE_HF ? FLT_EVAL_METHOD_PROMOTE_TO_FLOAT16
+	      : FLT_EVAL_METHOD_PROMOTE_TO_FLOAT);
+    case EXCESS_PRECISION_TYPE_IMPLICIT:
+    case EXCESS_PRECISION_TYPE_FLOAT16:
+      return FLT_EVAL_METHOD_PROMOTE_TO_FLOAT16;
+    default:
+      gcc_unreachable ();
+    }
 }
 
 /* The two that are gone in the end hold addresses only.  */
@@ -1442,14 +1723,19 @@ isa_modes_tieable_p (machine_mode, machine_mode)
 static bool
 isa_hard_regno_mode_ok (unsigned int regno, machine_mode mode)
 {
+  if (ISA_NUMBER_REGNO_P (regno))
+    return (ISA_NUMBER_MODE_P (mode)
+	    && GET_MODE_SIZE (mode) <= ISA_NUMBER_BYTES);
   if (regno >= ISA_REGISTERS)
     return mode == Pmode;
   return regno + hard_regno_nregs (regno, mode) <= ISA_REGISTERS;
 }
 
 static unsigned char
-isa_class_max_nregs (reg_class_t, machine_mode mode)
+isa_class_max_nregs (reg_class_t c, machine_mode mode)
 {
+  if (c == NUMBER_REGS)
+    return 1;
   return CEIL (GET_MODE_SIZE (mode), UNITS_PER_WORD);
 }
 
@@ -1526,6 +1812,23 @@ isa_c_mode_for_floating_type (enum tree_index ti)
 #define TARGET_MODES_TIEABLE_P isa_modes_tieable_p
 #undef TARGET_HARD_REGNO_MODE_OK
 #define TARGET_HARD_REGNO_MODE_OK isa_hard_regno_mode_ok
+#undef TARGET_HARD_REGNO_NREGS
+#define TARGET_HARD_REGNO_NREGS isa_hard_regno_nregs
+#undef TARGET_CAN_CHANGE_MODE_CLASS
+#define TARGET_CAN_CHANGE_MODE_CLASS isa_can_change_mode_class
+#undef TARGET_SECONDARY_MEMORY_NEEDED
+#define TARGET_SECONDARY_MEMORY_NEEDED isa_secondary_memory_needed
+#undef TARGET_REGISTER_MOVE_COST
+#define TARGET_REGISTER_MOVE_COST isa_register_move_cost
+#undef TARGET_PREFERRED_RELOAD_CLASS
+#define TARGET_PREFERRED_RELOAD_CLASS isa_preferred_reload_class
+#undef TARGET_SCALAR_MODE_SUPPORTED_P
+#define TARGET_SCALAR_MODE_SUPPORTED_P isa_scalar_mode_supported_p
+#undef TARGET_LIBGCC_FLOATING_MODE_SUPPORTED_P
+#define TARGET_LIBGCC_FLOATING_MODE_SUPPORTED_P \
+  isa_libgcc_floating_mode_supported_p
+#undef TARGET_C_EXCESS_PRECISION
+#define TARGET_C_EXCESS_PRECISION isa_excess_precision
 #undef TARGET_CLASS_MAX_NREGS
 #define TARGET_CLASS_MAX_NREGS isa_class_max_nregs
 #undef TARGET_C_MODE_FOR_FLOATING_TYPE
