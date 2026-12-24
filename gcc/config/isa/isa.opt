@@ -33,6 +33,10 @@ mtune=
 Target RejectNegative Joined Var(isa_tune_name)
 -mtune=<processor>	Schedule for this processor, of those that the compiler was made with.
 
+mloops
+Target Var(isa_loops) Init(1)
+Let the processor count loops, if it has an instruction for that.  What interrupts such a loop must have none, or keep the registers for them.
+
 Enum
 Name(isa_code_model) Type(int)
 Known ways to make addresses (for the -mcmodel= option):

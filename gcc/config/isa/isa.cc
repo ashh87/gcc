@@ -48,9 +48,11 @@
 #include "expmed.h"
 #include "expr.h"
 #include "function.h"
+#include "cfghooks.h"
 #include "cfgrtl.h"
 #include "builtins.h"
 #include "tm-constrs.h"
+#include "hw-doloop.h"
 #include "opts.h"
 
 /* This file should be included last.  */
@@ -1835,28 +1837,32 @@ isa_large_locals_p (void)
 	  + ISA_NUMBERS * ISA_NUMBER_BYTES > ISA_ADD_MAX);
 }
 
-/* Is it a handler that may change the flags of floating point?  */
+/* How many words a handler saves that are in none of our registers: the flags
+   of floating point, and those of a loop, which only others make here.  */
 
-static bool
-isa_keeps_flags_p (void)
+static int
+isa_kept_words (void)
 {
-  if (!ISA_HAVE_FLAGS || !isa_handler_p ())
-    return false;
+  if (!(ISA_HAVE_FLAGS || ISA_LOOP_STATE) || !isa_handler_p ())
+    return 0;
+  int all = ISA_HAVE_FLAGS + ISA_LOOP_STATE, count = 0;
   if (!crtl->is_leaf)
-    return true;
+    return all;
   /* Not those of the start or the end, if it is just being made.  */
   push_topmost_sequence ();
   rtx_insn *first = get_insns ();
   pop_topmost_sequence ();
   for (rtx_insn *insn = first; insn; insn = NEXT_INSN (insn))
-    if (NONDEBUG_INSN_P (insn)
-	&& (extract_asm_operands (PATTERN (insn))
-	    || GET_CODE (PATTERN (insn)) == ASM_INPUT
-	    || (recog_memoized (insn) >= 0
-		&& (get_attr_type (insn) == TYPE_FLOAT
-		    || get_attr_type (insn) == TYPE_FDIV))))
-      return true;
-  return false;
+    if (!NONDEBUG_INSN_P (insn))
+      continue;
+    else if (extract_asm_operands (PATTERN (insn))
+	     || GET_CODE (PATTERN (insn)) == ASM_INPUT)
+      return all;
+    else if (ISA_HAVE_FLAGS && recog_memoized (insn) >= 0
+	     && (get_attr_type (insn) == TYPE_FLOAT
+		 || get_attr_type (insn) == TYPE_FDIV))
+      count = 1;
+  return count;
 }
 
 static bool
@@ -1876,7 +1882,7 @@ isa_saved_p (int regno)
     return (df_regs_ever_live_p (regno)
 	    || (!crtl->is_leaf && call_used_or_fixed_reg_p (regno))
 	    || (regno == ISA_TEMPORARY
-		&& (isa_large_locals_p () || isa_keeps_flags_p ())));
+		&& (isa_large_locals_p () || isa_kept_words ())));
   return df_regs_ever_live_p (regno) && !call_used_or_fixed_reg_p (regno);
 }
 
@@ -1886,7 +1892,7 @@ isa_compute_frame (void)
   isa_frame f;
   f.locals = (isa_stack_align (crtl->outgoing_args_size)
 	      + isa_stack_align (get_frame_size ()));
-  int count = isa_keeps_flags_p (), numbers = 0;
+  int count = isa_kept_words (), numbers = 0;
   for (int regno = 0; regno < ISA_REGISTERS; regno++)
     count += isa_saved_p (regno);
   for (int i = 0; i < ISA_NUMBERS; i++)
@@ -1969,35 +1975,47 @@ isa_adjust_stack (HOST_WIDE_INT bytes, bool is_related)
     }
 }
 
-/* Save the flags of floating point at sp + AT, or write them again.  */
+/* Save COUNT words of what isa_kept_words says at sp + TOP and below, or write
+   them again.  */
 
 static void
-isa_move_flags (HOST_WIDE_INT at, bool is_save)
+isa_move_kept (HOST_WIDE_INT top, int count, bool is_save)
 {
-  rtx reg = gen_rtx_REG (SImode, ISA_TEMPORARY);
-  rtx mem = gen_frame_mem (SImode, plus_constant (Pmode, stack_pointer_rtx, at));
-  if (is_save)
-    emit_insn (gen_isa_read_flags (reg));
-  emit_move_insn (is_save ? mem : reg, is_save ? reg : mem);
-  if (!is_save)
-    emit_insn (gen_isa_write_flags (reg));
+  for (int i = 0; i < count; i++)
+    {
+      bool is_flags = ISA_HAVE_FLAGS && i == 0;
+      machine_mode mode = is_flags ? SImode : Pmode;
+      rtx number = GEN_INT (i - ISA_HAVE_FLAGS);
+      rtx reg = gen_rtx_REG (mode, ISA_TEMPORARY);
+      top -= UNITS_PER_WORD;
+      rtx mem = gen_frame_mem (mode,
+			       plus_constant (Pmode, stack_pointer_rtx, top));
+      if (is_save)
+	emit_insn (is_flags ? gen_isa_read_flags (reg)
+		   : gen_isa_read_loop (reg, number));
+      emit_move_insn (is_save ? mem : reg, is_save ? reg : mem);
+      if (!is_save)
+	emit_insn (is_flags ? gen_isa_write_flags (reg)
+		   : gen_isa_write_loop (reg, number));
+    }
 }
 
 /* Save the registers, or load them again; they end at sp + TOP, and CFA is the
    offset of our caller's stack pointer.  The return address is the last, where
-   isa_expand_eh_return can find it.  Below them are the flags of floating
-   point, then the registers for its numbers.  */
+   isa_expand_eh_return can find it.  Below them is what isa_kept_words
+   counts, then the registers for numbers.  */
 
 static void
 isa_move_saved (HOST_WIDE_INT top, HOST_WIDE_INT cfa, bool is_save,
 		bool with_eh_data)
 {
-  if (!is_save && isa_keeps_flags_p ())
+  int kept = isa_kept_words ();
+  if (!is_save && kept)
     {
-      int count = 1;
+      int count = 0;
       for (int regno = 0; regno < ISA_REGISTERS; regno++)
 	count += isa_saved_p (regno);
-      isa_move_flags (top - count * UNITS_PER_WORD, false);
+      isa_move_kept (top - count * UNITS_PER_WORD, kept, false);
     }
   for (int i = -1; i < ISA_REGISTERS; i++)
     if (i != ISA_RETURN_ADDRESS
@@ -2021,10 +2039,9 @@ isa_move_saved (HOST_WIDE_INT top, HOST_WIDE_INT cfa, bool is_save,
 			plus_constant (Pmode, stack_pointer_rtx, cfa));
       }
 
-  if (is_save && isa_keeps_flags_p ())
-    isa_move_flags (top - UNITS_PER_WORD, true);
-  if (isa_keeps_flags_p ())
-    top -= UNITS_PER_WORD;
+  if (is_save)
+    isa_move_kept (top, kept, true);
+  top -= kept * UNITS_PER_WORD;
   top = ROUND_DOWN (top, MAX (ISA_NUMBER_BYTES, 1));
   machine_mode mode = ISA_NUMBER_BYTES == 8 ? DFmode : SFmode;
   for (int i = 0; i < ISA_NUMBERS; i++)
@@ -2495,6 +2512,135 @@ isa_excess_precision (enum excess_precision_type type)
     }
 }
 
+/* Loops that the processor counts, one at a time.  */
+
+static bool
+isa_can_use_doloop_p (const widest_int &, const widest_int &,
+		      unsigned int depth, bool entered_at_top)
+{
+  /* What a handler interrupts may be in such a loop.  */
+  return ISA_HAVE_LOOP && isa_loops && depth == 1 && entered_at_top
+	 && !isa_handler_p () && !isa_naked_p ();
+}
+
+/* Whether the ends of loops that are still there become branches.  */
+bool isa_loops_are_made;
+
+void
+isa_split_loop_end (rtx *operands)
+{
+  rtx count = operands[0];
+  if (MEM_P (count))
+    {
+      count = operands[2];
+      emit_move_insn (count, operands[0]);
+    }
+  emit_insn (isa_add (count, count, constm1_rtx));
+  if (count != operands[0])
+    emit_move_insn (operands[0], count);
+  rtx test = gen_rtx_NE (VOIDmode, count, const0_rtx);
+  emit_jump_insn (isa_cbranch (test, count, const0_rtx, operands[1]));
+}
+
+static rtx
+isa_loop_count (rtx_insn *insn)
+{
+  if (!JUMP_P (insn) || recog_memoized (insn) != CODE_FOR_isa_loop_end)
+    return NULL_RTX;
+  rtx count = SET_DEST (XVECEXP (PATTERN (insn), 0, 1));
+  return REG_P (count) ? count : NULL_RTX;
+}
+
+static void
+isa_loop_fail (hwloop_info loop)
+{
+  try_split (PATTERN (loop->loop_end), loop->loop_end, 1);
+}
+
+/* Not more, and not a jump, which may become more.  Of an asm nobody knows.  */
+
+static bool
+isa_is_one_instruction (rtx_insn *insn)
+{
+  return NONJUMP_INSN_P (insn) && recog_memoized (insn) >= 0
+	 && get_attr_length (insn) == ISA_BYTES
+	 && get_attr_type (insn) != TYPE_TWO
+	 && get_attr_type (insn) != TYPE_MANY;
+}
+
+static bool
+isa_make_loop (hwloop_info loop)
+{
+  if (loop->depth > 1 || loop->has_call || loop->iter_reg_used
+      || loop->iter_reg_used_outside || loop->incoming_dest != loop->head)
+    return false;
+
+  /* It begins after the instruction that makes it, so nothing else may come
+     here from before.  */
+  edge e;
+  edge_iterator ei;
+  unsigned ix;
+  FOR_EACH_EDGE (e, ei, loop->head->preds)
+    if ((e->flags & EDGE_COMPLEX)
+	|| ((e->flags & EDGE_FALLTHRU)
+	    && bitmap_bit_p (loop->block_bitmap, e->src->index)))
+      return false;
+
+  /* Its end is in reach, with what may be added.  */
+  int length = 4 * ISA_BYTES;
+  rtx_insn *insn = loop->start_label;
+  for (; insn && insn != loop->loop_end; insn = NEXT_INSN (insn))
+    if (NONDEBUG_INSN_P (insn))
+      length += get_attr_length (insn);
+  if (!insn || length > ISA_LOOP_BYTES)
+    return false;
+
+  /* It ends with one instruction that always runs.  Before a jump to its end,
+     which is that, there is none.  */
+  rtx_insn *last = PREV_INSN (loop->loop_end);
+  while (last != BB_HEAD (loop->tail) && !NONDEBUG_INSN_P (last))
+    last = PREV_INSN (last);
+  if (!isa_is_one_instruction (last))
+    last = emit_insn_before (gen_nop (), loop->loop_end);
+  rtx_code_label *end = gen_label_rtx ();
+  emit_label_before (end, last);
+  LABEL_NUSES (end)++;
+
+  start_sequence ();
+  emit_label (gen_label_rtx ());
+  rtx_insn *make = emit_insn (gen_isa_loop (loop->iter_reg, end));
+  rtx_insn *seq = end_sequence ();
+  emit_insn_before (seq, BB_HEAD (loop->head));
+  basic_block bb = create_basic_block (seq, make, loop->head->prev_bb);
+  FOR_EACH_VEC_SAFE_ELT (loop->incoming, ix, e)
+    if (e->flags & EDGE_FALLTHRU)
+      redirect_edge_succ (e, bb);
+    else
+      redirect_edge_and_branch_force (e, bb);
+  make_edge (bb, loop->head, EDGE_FALLTHRU);
+  delete_insn (loop->loop_end);
+  return true;
+}
+
+static void
+isa_reorg (void)
+{
+  if (!ISA_HAVE_LOOP || !optimize)
+    return;
+  static hw_doloop_hooks hooks = {isa_loop_count, isa_make_loop, isa_loop_fail};
+  compute_bb_for_insn ();
+  isa_loops_are_made = true;
+  reorg_loops (true, &hooks);
+  for (rtx_insn *insn = get_insns (), *next; insn; insn = next)
+    {
+      next = NEXT_INSN (insn);
+      if (isa_loop_count (insn))
+	try_split (PATTERN (insn), insn, 1);
+    }
+  isa_loops_are_made = false;
+  df_finish_pass (false);
+}
+
 /* The two that are gone in the end hold addresses only.  */
 
 static bool
@@ -2644,5 +2790,10 @@ isa_c_mode_for_floating_type (enum tree_index ti)
 #define TARGET_ASM_ALIGNED_SI_OP "\t.4byte\t"
 #undef TARGET_ASM_ALIGNED_DI_OP
 #define TARGET_ASM_ALIGNED_DI_OP "\t.8byte\t"
+
+#undef TARGET_CAN_USE_DOLOOP_P
+#define TARGET_CAN_USE_DOLOOP_P isa_can_use_doloop_p
+#undef TARGET_MACHINE_DEPENDENT_REORG
+#define TARGET_MACHINE_DEPENDENT_REORG isa_reorg
 
 struct gcc_target targetm = TARGET_INITIALIZER;

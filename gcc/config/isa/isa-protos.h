@@ -38,6 +38,8 @@ extern void isa_expand_number_cbranch (rtx *);
 extern bool isa_split_pair_p (rtx *);
 extern void isa_split_pair (rtx *);
 extern void isa_expand_cbranch (rtx *);
+extern bool isa_loops_are_made;
+extern void isa_split_loop_end (rtx *);
 extern void isa_expand_compare_and_swap (rtx *);
 extern bool isa_direct_branch_p (rtx_code);
 extern bool isa_branch_p (rtx_code);

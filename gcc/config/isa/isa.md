@@ -20,14 +20,16 @@
 (define_c_enum "unspecv" [UNSPECV_BLOCKAGE UNSPECV_SET_THREAD
 			  UNSPECV_BARRIER
 			  UNSPECV_SWAP_IF
-			  UNSPECV_INSTRUCTIONS
-			  UNSPECV_READ_FLAGS UNSPECV_WRITE_FLAGS])
+			  UNSPECV_INSTRUCTIONS UNSPECV_LOOP
+			  UNSPECV_READ_FLAGS UNSPECV_WRITE_FLAGS
+			  UNSPECV_READ_LOOP UNSPECV_WRITE_LOOP])
 ;; In isa-insns.md there are more of these.
 
 ;; Of a thread-local variable: how far it is from the thread pointer.
 (define_c_enum "unspec" [UNSPEC_THREAD_OFFSET UNSPEC_BOX
 			 UNSPEC_LOCAL_ADDRESS UNSPEC_GLOBAL_ADDRESS
-			 UNSPEC_LOAD_THREAD_OFFSET UNSPEC_THREAD_PLACE])
+			 UNSPEC_LOAD_THREAD_OFFSET UNSPEC_THREAD_PLACE
+			 UNSPEC_LOOP_END])
 
 (include "predicates.md")
 (include "constraints.md")
@@ -263,6 +265,29 @@
 		    UNSPECV_WRITE_FLAGS)]
   "ISA_HAVE_FLAGS"
 { return ISA_TEXT_WRITE_FLAGS; })
+
+;; The registers of a loop, by their number.
+(define_insn "isa_read_loop"
+  [(set (match_operand:X 0 "register_operand" "=r")
+	(unspec_volatile:X [(match_operand 1 "const_int_operand" "")]
+			   UNSPECV_READ_LOOP))]
+  "ISA_LOOP_STATE"
+{
+  static const char *const texts[]
+    = { ISA_TEXT_READ_LOOP_0, ISA_TEXT_READ_LOOP_1, ISA_TEXT_READ_LOOP_2 };
+  return texts[INTVAL (operands[1])];
+})
+
+(define_insn "isa_write_loop"
+  [(unspec_volatile [(match_operand:X 0 "register_operand" "r")
+		     (match_operand 1 "const_int_operand" "")]
+		    UNSPECV_WRITE_LOOP)]
+  "ISA_LOOP_STATE"
+{
+  static const char *const texts[]
+    = { ISA_TEXT_WRITE_LOOP_0, ISA_TEXT_WRITE_LOOP_1, ISA_TEXT_WRITE_LOOP_2 };
+  return texts[INTVAL (operands[1])];
+})
 
 ;; An address: the upper part of it, then the rest, which may instead be the
 ;; offset of a load or store.  Not of what goes by distance: register allocation
@@ -698,6 +723,65 @@
   ""
   ""
   [(set_attr "length" "0")])
+
+;; Loops that the processor counts.  The end of one stays a jump until
+;; isa_reorg, which makes the loop with an instruction before it; if that cannot
+;; be, or the count had to go to memory, this is a subtraction and a branch.
+(define_expand "doloop_end"
+  [(parallel
+     [(set (pc) (if_then_else (ne (match_operand 0 "" "") (const_int 1))
+			      (label_ref (match_operand 1 "" ""))
+			      (pc)))
+      (set (match_dup 0) (plus:X (match_dup 0) (const_int -1)))
+      (unspec [(const_int 0)] UNSPEC_LOOP_END)
+      (clobber (match_dup 2))])]
+  "ISA_HAVE_LOOP"
+{
+  if (GET_MODE (operands[0]) != Pmode)
+    FAIL;
+  operands[2] = gen_rtx_SCRATCH (Pmode);
+})
+
+(define_insn "isa_loop_end"
+  [(set (pc) (if_then_else (ne (match_operand:X 0 "nonimmediate_operand" "+r,m")
+			       (const_int 1))
+			   (label_ref (match_operand 1 "" ""))
+			   (pc)))
+   (set (match_dup 0) (plus:X (match_dup 0) (const_int -1)))
+   (unspec [(const_int 0)] UNSPEC_LOOP_END)
+   (clobber (match_scratch:X 2 "=X,&r"))]
+  "ISA_HAVE_LOOP"
+  "#"
+  [(set_attr "type" "many")
+   (set (attr "length") (const_int LENGTH_LOOP_END))])
+
+(define_split
+  [(set (pc) (if_then_else (ne (match_operand:X 0 "nonimmediate_operand")
+			       (const_int 1))
+			   (label_ref (match_operand 1 "" ""))
+			   (pc)))
+   (set (match_dup 0) (plus:X (match_dup 0) (const_int -1)))
+   (unspec [(const_int 0)] UNSPEC_LOOP_END)
+   (clobber (match_scratch:X 2))]
+  "ISA_HAVE_LOOP && reload_completed
+   && (MEM_P (operands[0]) || isa_loops_are_made)"
+  [(const_int 0)]
+{
+  isa_split_loop_end (operands);
+  DONE;
+})
+
+(define_insn "isa_loop"
+  [(unspec_volatile [(match_operand:X 0 "register_operand" "r")
+		     (label_ref (match_operand 1 "" ""))] UNSPECV_LOOP)]
+  "ISA_HAVE_LOOP"
+{
+#ifdef ISA_TEXT_LOOP
+  return ISA_TEXT_LOOP;
+#else
+  gcc_unreachable ();
+#endif
+})
 
 (define_insn "nop"
   [(const_int 0)]
