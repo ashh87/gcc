@@ -26,3 +26,4 @@ softfp_int_modes := si di ti
 
 # For programs anywhere, not only at the ends of the addresses.
 HOST_LIBGCC2_CFLAGS += -mcmodel=medany
+CRTSTUFF_T_CFLAGS += -mcmodel=medany
