@@ -50,6 +50,7 @@ extern void isa_expand_epilogue (isa_end);
 extern int isa_saved_registers (void);
 extern bool isa_epilogue_uses (int);
 extern const char isa_name_macro[];
+extern rtx isa_add (rtx, rtx, rtx);
 extern rtx isa_thread_pointer (void);
 extern void isa_expand_eh_return (rtx);
 extern bool isa_can_use_return_p (void);

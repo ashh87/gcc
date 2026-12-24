@@ -19,8 +19,8 @@
 
 /* Everything here is the same for every instruction set.  What differs is in
    isa-set.h, isa-text.h and isa-insns.md, which hls-isa writes: --with-isa=<directory>
-   says where they are.  So far a set has 32-bit registers and is
-   little-endian.  */
+   says where they are.  A set has registers of 32 bits, or of 64
+   (ISA_WIDE), and is little-endian.  */
 
 #ifndef GCC_ISA_H
 #define GCC_ISA_H
@@ -81,8 +81,8 @@
 #define BITS_BIG_ENDIAN 0
 #define BYTES_BIG_ENDIAN 0
 #define WORDS_BIG_ENDIAN 0
-#define UNITS_PER_WORD 4
-#define PARM_BOUNDARY 32
+#define UNITS_PER_WORD (ISA_WIDE ? 8 : 4)
+#define PARM_BOUNDARY BITS_PER_WORD
 #define STACK_BOUNDARY ISA_STACK_ALIGN
 #define PREFERRED_STACK_BOUNDARY ISA_STACK_ALIGN
 #define FUNCTION_BOUNDARY (ISA_CODE_BYTES * 8)
@@ -96,7 +96,12 @@
     {						\
       if (GET_MODE_CLASS (MODE) == MODE_INT	\
 	  && GET_MODE_SIZE (MODE) < UNITS_PER_WORD) \
-	(MODE) = word_mode;			\
+	{					\
+	  /* An int has the sign above, unsigned or not.  */ \
+	  if ((MODE) == SImode)			\
+	    (UNSIGNEDP) = 0;			\
+	  (MODE) = word_mode;			\
+	}					\
     }						\
   while (0)
 
@@ -104,13 +109,13 @@
 
 #define SHORT_TYPE_SIZE 16
 #define INT_TYPE_SIZE 32
-#define LONG_TYPE_SIZE 32
+#define LONG_TYPE_SIZE BITS_PER_WORD
 #define LONG_LONG_TYPE_SIZE 64
 #define DEFAULT_SIGNED_CHAR 0
 #undef SIZE_TYPE
-#define SIZE_TYPE "unsigned int"
+#define SIZE_TYPE (ISA_WIDE ? "long unsigned int" : "unsigned int")
 #undef PTRDIFF_TYPE
-#define PTRDIFF_TYPE "int"
+#define PTRDIFF_TYPE (ISA_WIDE ? "long int" : "int")
 #undef WCHAR_TYPE
 #define WCHAR_TYPE "int"
 #undef WCHAR_TYPE_SIZE
@@ -233,14 +238,15 @@ typedef struct
 #define HARD_REGNO_RENAME_OK(FROM, TO) isa_hard_regno_rename_ok (FROM, TO)
 /* libgcc's __clear_cache.  */
 #define CLEAR_INSN_CACHE(BEG, END) __builtin___clear_cache (BEG, END)
-#define TRAMPOLINE_ALIGNMENT 32
+#define TRAMPOLINE_ALIGNMENT BITS_PER_WORD
 
 /* Code.  */
 
-#define Pmode SImode
+#define Pmode word_mode
 /* Is an address made from its distance to the code that needs it?  */
 #define ISA_BY_DISTANCE (flag_pic || isa_is_near)
 #define FUNCTION_MODE SImode
+/* Absolute addresses are of the code model medlow, which has the sign above.  */
 #define CASE_VECTOR_MODE SImode
 /* Distances from the table, if the code runs at any address.  The assembler knows
    them, as the table is in the same section.  */
@@ -256,9 +262,9 @@ typedef struct
 #define STORE_FLAG_VALUE 1
 #define SHIFT_COUNT_TRUNCATED ISA_SHIFT_TRUNCATES
 #define CLZ_DEFINED_VALUE_AT_ZERO(MODE, VALUE)				\
-  ((VALUE) = 32, ISA_COUNTS_LEADING ? 2 : 0)
+  ((VALUE) = GET_MODE_BITSIZE (MODE), ISA_COUNTS_LEADING ? 2 : 0)
 #define CTZ_DEFINED_VALUE_AT_ZERO(MODE, VALUE)				\
-  ((VALUE) = 32, ISA_COUNTS_TRAILING ? 2 : 0)
+  ((VALUE) = GET_MODE_BITSIZE (MODE), ISA_COUNTS_TRAILING ? 2 : 0)
 #define BRANCH_COST(SPEED_P, PREDICTABLE_P) isa_branch_cost (SPEED_P)
 #define LOAD_EXTEND_OP(MODE) isa_load_extend (MODE)
 #define LOGICAL_OP_NON_SHORT_CIRCUIT 0
@@ -282,12 +288,35 @@ typedef struct
 #if !ISA_HAVE_S16
 #define ISA_TEXT_LOAD_S16 ""
 #endif
+#if ISA_WIDE
+#define ISA_LOAD_TEXT_64 ISA_TEXT_LOAD64
+#define ISA_TEXT_LOAD_WORD ISA_TEXT_LOAD64
+#define ISA_LOAD_TEXT_32 (ISA_HAVE_S32 ? ISA_TEXT_LOAD_S32 : ISA_TEXT_LOAD_U32)
+#if !ISA_HAVE_S32
+#define ISA_TEXT_LOAD_S32 ""
+#elif !ISA_HAVE_U32
+#define ISA_TEXT_LOAD_U32 ""
+#endif
+#else
+/* So that patterns for DImode compile, which none uses.  */
+#define ISA_HAVE_S32 0
+#define ISA_HAVE_U32 0
+#define ISA_TEXT_LOAD_S32 ""
+#define ISA_TEXT_LOAD_U32 ""
+#define ISA_TEXT_SIGN_WORD ""
+#define ISA_TEXT_SHIFT_RIGHT_WORD ""
+#define ISA_LOAD_TEXT_64 ""
+#define ISA_TEXT_STORE64 ""
+#define ISA_TEXT_LOAD_WORD ISA_TEXT_LOAD32
 #define ISA_LOAD_TEXT_32 ISA_TEXT_LOAD32
+#endif
 
 /* What loads of less than a register do above it.  */
 #define isa_load_extend(MODE)				\
   ((MODE) == QImode ? (ISA_HAVE_U8 ? ZERO_EXTEND : SIGN_EXTEND)	\
    : (MODE) == HImode ? (ISA_HAVE_U16 ? ZERO_EXTEND : SIGN_EXTEND) \
+   : ISA_WIDE && (MODE) == SImode					\
+   ? (ISA_HAVE_S32 ? SIGN_EXTEND : ZERO_EXTEND)			\
    : UNKNOWN)
 
 /* Text.  */

@@ -54,12 +54,17 @@
   [(set (attr "length") (const_int LENGTH_ASM)) (set_attr "type" "many")])
 
 (define_mode_iterator SHORT [QI HI])
+;; X, in isa-insns.md, is the mode of a register and an address.  With registers of
+;; 64 bits there are operations of 32 too, whose results have the sign above.
+(define_mode_iterator GPR [SI (DI "ISA_WIDE")])
 (define_mode_iterator WHOLE [QI HI SI])
-(define_mode_iterator MOVE [QI HI SI HF SF])
-(define_mode_attr bits [(QI "8") (HI "16") (SI "32") (HF "16") (SF "32")])
+(define_mode_iterator MOVE [QI HI SI (DI "ISA_WIDE") HF SF
+			    (DF "ISA_WIDE || ISA_OWN_MODE_P (DFmode)")])
+(define_mode_attr bits [(QI "8") (HI "16") (SI "32") (DI "64")
+			(HF "16") (SF "32") (DF "64")])
 ;; Floating-point numbers, and those of which the bits fit an integer.
 (define_mode_iterator NUMBER [HF SF DF])
-(define_mode_iterator SMALL [HF SF])
+(define_mode_iterator SMALL [HF SF (DF "ISA_WIDE")])
 (define_code_iterator any_extend [sign_extend zero_extend])
 (define_code_attr extend [(sign_extend "extend") (zero_extend "zero_extend")])
 (define_code_attr SU [(sign_extend "S") (zero_extend "U")])
@@ -84,6 +89,7 @@
   [(set (match_operand:MOVE 0 "nonimmediate_operand" "=r,r,r,r,r,m")
 	(match_operand:MOVE 1 "isa_move_operand"     " r,Z,I,U,m,rZ"))]
   "!ISA_HELD_MODE_P (<MODE>mode)
+   && GET_MODE_SIZE (<MODE>mode) <= UNITS_PER_WORD
    && (register_operand (operands[0], <MODE>mode)
        || reg_or_0_operand (operands[1], <MODE>mode))"
 {
@@ -176,19 +182,11 @@
   "ISA_HELD_MODE_P (HFmode)"
 { return ISA_TEXT_FROM_BITS_SF; })
 
-(define_expand "movdf"
-  [(set (match_operand:DF 0 "nonimmediate_operand")
-	(match_operand:DF 1 "general_operand"))]
-  "ISA_OWN_MODE_P (DFmode)"
-{
-  isa_expand_move (DFmode, operands[0], operands[1]);
-  DONE;
-})
-
+;; Of two words, unless registers for integers hold it.
 (define_insn_and_split "*movdf_number"
   [(set (match_operand:DF 0 "nonimmediate_operand" "=f,f,m,*r, *r,*m")
 	(match_operand:DF 1 "isa_move_operand"     " f,m,f,*rZ,*m,*rZ"))]
-  "ISA_OWN_MODE_P (DFmode)
+  "ISA_OWN_MODE_P (DFmode) && !ISA_WIDE
    && (register_operand (operands[0], DFmode)
        || reg_or_0_operand (operands[1], DFmode))"
 {
@@ -214,12 +212,12 @@
 				      (const_int LENGTH)))])
 
 ;; Comparisons are of three kinds; others are made from them.
-(define_expand "cstore<mode>4"
-  [(set (match_operand:SI 0 "register_operand")
-	(match_operator:SI 1 "comparison_operator"
+(define_expand "cstore<NUMBER:mode>4"
+  [(set (match_operand:X 0 "register_operand")
+	(match_operator:X 1 "comparison_operator"
 	  [(match_operand:NUMBER 2 "register_operand")
 	   (match_operand:NUMBER 3 "register_operand")]))]
-  "ISA_COMPARE_MODE_P (<MODE>mode)"
+  "ISA_COMPARE_MODE_P (<NUMBER:MODE>mode)"
 {
   isa_expand_number_cstore (operands);
   DONE;
@@ -255,57 +253,57 @@
 ;; offset of a load or store.  Not of what goes by distance: register allocation
 ;; tries this for the constants that it puts in memory.
 (define_insn "*high"
-  [(set (match_operand:SI 0 "register_operand" "=r")
-	(high:SI (match_operand:SI 1 "isa_symbolic_operand" "i")))]
+  [(set (match_operand:X 0 "register_operand" "=r")
+	(high:X (match_operand:X 1 "isa_symbolic_operand" "i")))]
   "!ISA_BY_DISTANCE || isa_thread_offset_p (operands[1])"
 { return ISA_TEXT_HIGH; })
 
 (define_insn "*low"
-  [(set (match_operand:SI 0 "register_operand" "=r")
-	(lo_sum:SI (match_operand:SI 1 "register_operand" "r")
-		   (match_operand:SI 2 "isa_symbolic_operand" "i")))]
+  [(set (match_operand:X 0 "register_operand" "=r")
+	(lo_sum:X (match_operand:X 1 "register_operand" "r")
+		   (match_operand:X 2 "isa_symbolic_operand" "i")))]
   ""
 { return ISA_TEXT_LOW; })
 
 ;; The thread pointer, for __builtin_thread_pointer and its like.  Nothing seems
 ;; to read a new one, so its setting is volatile.
-(define_expand "get_thread_pointersi"
-  [(set (match_operand:SI 0 "register_operand")
+(define_expand "get_thread_pointer<x>"
+  [(set (match_operand:X 0 "register_operand")
 	(match_dup 1))]
   "ISA_THREAD_POINTER >= 0"
 { operands[1] = isa_thread_pointer (); })
 
-(define_expand "set_thread_pointersi"
+(define_expand "set_thread_pointer<x>"
   [(set (match_dup 1)
-	(unspec_volatile:SI [(match_operand:SI 0 "register_operand")]
+	(unspec_volatile:X [(match_operand:X 0 "register_operand")]
 			    UNSPECV_SET_THREAD))]
   "ISA_THREAD_POINTER >= 0"
 { operands[1] = isa_thread_pointer (); })
 
 (define_insn "*set_thread_pointer"
-  [(set (match_operand:SI 0 "register_operand" "=r")
-	(unspec_volatile:SI [(match_operand:SI 1 "register_operand" "r")]
+  [(set (match_operand:X 0 "register_operand" "=r")
+	(unspec_volatile:X [(match_operand:X 1 "register_operand" "r")]
 			    UNSPECV_SET_THREAD))]
   ""
 { return ISA_TEXT_MOVE; })
 
 ;; Extension.  Of a register, if an instruction does it, in isa-insns.md.
 
-(define_expand "<extend><mode>si2"
-  [(set (match_operand:SI 0 "register_operand")
-	(any_extend:SI (match_operand:SHORT 1 "nonimmediate_operand")))]
+(define_expand "<extend><SHORT:mode><GPR:mode>2"
+  [(set (match_operand:GPR 0 "register_operand")
+	(any_extend:GPR (match_operand:SHORT 1 "nonimmediate_operand")))]
   ""
 {
-  if (!ISA_HAVE_<SU><bits>)
-    operands[1] = force_reg (<MODE>mode, operands[1]);
+  if (!ISA_HAVE_<SU><SHORT:bits>)
+    operands[1] = force_reg (<SHORT:MODE>mode, operands[1]);
 })
 
 ;; Otherwise by shifts, but as one until registers are known: so it can still
 ;; become a part of an instruction that does more.  A split looks only at what an
 ;; insn is like, so ask whether it was not an instruction of isa-insns.md.
-(define_insn_and_split "*shifts_<extend><mode>"
-  [(set (match_operand:SI 0 "register_operand" "=r")
-	(any_extend:SI (match_operand:SHORT 1 "register_operand" "r")))]
+(define_insn_and_split "*shifts_<extend><SHORT:mode><GPR:mode>"
+  [(set (match_operand:GPR 0 "register_operand" "=r")
+	(any_extend:GPR (match_operand:SHORT 1 "register_operand" "r")))]
   ""
   "#"
   "&& reload_completed
@@ -317,41 +315,110 @@
 }
   [(set_attr "type" "two") (set (attr "length") (const_int LENGTH_TWO))])
 
-;; The same for a part of a register, unless a number can mask it.
-(define_insn_and_split "*shifts_<extract>"
-  [(set (match_operand:SI 0 "register_operand" "=r")
-	(any_extract:SI (match_operand:SI 1 "register_operand" "r")
-			(match_operand 2 "const_int_operand" "n")
-			(match_operand 3 "const_int_operand" "n")))]
-  "INTVAL (operands[2]) > 0 && INTVAL (operands[3]) > 0
-   && INTVAL (operands[2]) + INTVAL (operands[3]) < 32
-   && (!<is_unsigned>
-       || (HOST_WIDE_INT_1 << INTVAL (operands[2])) - 1 > ISA_SMALL_MAX)"
+;; Of an int to a register of 64 bits.
+(define_expand "<extend>sidi2"
+  [(set (match_operand:DI 0 "register_operand")
+	(any_extend:DI (match_operand:SI 1 "nonimmediate_operand")))]
+  "ISA_WIDE"
+{
+  if (!ISA_HAVE_<SU>32)
+    operands[1] = force_reg (SImode, operands[1]);
+})
+
+(define_insn "*sign_word"
+  [(set (match_operand:DI 0 "register_operand" "=r,r")
+	(sign_extend:DI (match_operand:SI 1 "nonimmediate_operand" "r,m")))]
+  "ISA_WIDE && (ISA_HAVE_S32 || register_operand (operands[1], SImode))"
+  "@
+   * return ISA_TEXT_SIGN_WORD;
+   * return ISA_TEXT_LOAD_S32;"
+  [(set_attr "type" "alu,load")])
+
+(define_insn_and_split "*shifts_zero_word"
+  [(set (match_operand:DI 0 "register_operand" "=r")
+	(zero_extend:DI (match_operand:SI 1 "register_operand" "r")))]
+  "ISA_WIDE"
   "#"
   "&& reload_completed && isa_two_p (insn)"
-  [(set (match_dup 0) (ashift:SI (match_dup 1) (match_dup 2)))
-   (set (match_dup 0) (<shift>:SI (match_dup 0) (match_dup 3)))]
+  [(const_int 0)]
 {
-  int width = INTVAL (operands[2]);
-  operands[2] = GEN_INT (32 - width - INTVAL (operands[3]));
-  operands[3] = GEN_INT (32 - width);
+  isa_split_extend (operands[0], operands[1], true);
+  DONE;
 }
   [(set_attr "type" "two") (set (attr "length") (const_int LENGTH_TWO))])
 
-(define_insn "*load_<extend><mode>"
-  [(set (match_operand:SI 0 "register_operand" "=r")
-	(any_extend:SI (match_operand:SHORT 1 "memory_operand" "m")))]
-  "ISA_HAVE_<SU><bits>"
-{ return ISA_TEXT_LOAD_<SU><bits>; }
+;; An index without a sign, times the size of what it is for.
+(define_insn_and_split "*shifts_zero_word_up"
+  [(set (match_operand:DI 0 "register_operand" "=r")
+	(and:DI (ashift:DI (match_operand:DI 1 "register_operand" "r")
+			   (match_operand:SI 2 "const_int_operand" "n"))
+		(match_operand:DI 3 "const_int_operand" "n")))]
+  "ISA_WIDE && IN_RANGE (INTVAL (operands[2]), 1, 31)
+   && UINTVAL (operands[3]) == HOST_WIDE_INT_UC (0xffffffff)
+			       << INTVAL (operands[2])"
+  "#"
+  "&& reload_completed && isa_two_p (insn)"
+  [(set (match_dup 0) (ashift:DI (match_dup 1) (const_int 32)))
+   (set (match_dup 0) (lshiftrt:DI (match_dup 0) (match_dup 2)))]
+{ operands[2] = GEN_INT (32 - INTVAL (operands[2])); }
+  [(set_attr "type" "two") (set (attr "length") (const_int LENGTH_TWO))])
+
+;; The top of the low 32 bits.
+(define_insn "*top_of_word"
+  [(set (match_operand:DI 0 "register_operand" "=r")
+	(zero_extract:DI (match_operand:DI 1 "register_operand" "r")
+			 (match_operand 2 "const_int_operand" "n")
+			 (match_operand 3 "const_int_operand" "n")))]
+  "ISA_WIDE && INTVAL (operands[3]) > 0
+   && INTVAL (operands[2]) + INTVAL (operands[3]) == 32"
+{
+  operands[2] = operands[3];
+  return ISA_TEXT_SHIFT_RIGHT_WORD;
+})
+
+;; The same for a part of a register, unless a number can mask it.
+(define_insn_and_split "*shifts_<extract>"
+  [(set (match_operand:X 0 "register_operand" "=r")
+	(any_extract:X (match_operand:X 1 "register_operand" "r")
+			(match_operand 2 "const_int_operand" "n")
+			(match_operand 3 "const_int_operand" "n")))]
+  "INTVAL (operands[2]) > 0 && INTVAL (operands[3]) > 0
+   && INTVAL (operands[2]) + INTVAL (operands[3]) < BITS_PER_WORD
+   && (!<is_unsigned>
+       || (HOST_WIDE_INT_1U << INTVAL (operands[2])) - 1 > ISA_SMALL_MAX)"
+  "#"
+  "&& reload_completed && isa_two_p (insn)"
+  [(set (match_dup 0) (ashift:X (match_dup 1) (match_dup 2)))
+   (set (match_dup 0) (<shift>:X (match_dup 0) (match_dup 3)))]
+{
+  int width = INTVAL (operands[2]);
+  operands[2] = GEN_INT (BITS_PER_WORD - width - INTVAL (operands[3]));
+  operands[3] = GEN_INT (BITS_PER_WORD - width);
+}
+  [(set_attr "type" "two") (set (attr "length") (const_int LENGTH_TWO))])
+
+(define_insn "*load_<extend><SHORT:mode><GPR:mode>"
+  [(set (match_operand:GPR 0 "register_operand" "=r")
+	(any_extend:GPR (match_operand:SHORT 1 "memory_operand" "m")))]
+  "ISA_HAVE_<SU><SHORT:bits>"
+{ return ISA_TEXT_LOAD_<SU><SHORT:bits>; }
   [(set_attr "type" "load")])
 
-;; Comparisons and branches.
+(define_insn "*load_zero_word"
+  [(set (match_operand:DI 0 "register_operand" "=r")
+	(zero_extend:DI (match_operand:SI 1 "memory_operand" "m")))]
+  "ISA_WIDE && ISA_HAVE_U32"
+{ return ISA_TEXT_LOAD_U32; }
+  [(set_attr "type" "load")])
 
-(define_expand "cstoresi4"
-  [(set (match_operand:SI 0 "register_operand")
-	(match_operator:SI 1 "ordered_comparison_operator"
-	  [(match_operand:SI 2 "register_operand")
-	   (match_operand:SI 3 "nonmemory_operand")]))]
+;; Comparisons and branches, of whole registers: what is shorter has its sign
+;; above, which is as good for a comparison without signs.
+
+(define_expand "cstore<GPR:mode>4"
+  [(set (match_operand:X 0 "register_operand")
+	(match_operator:X 1 "ordered_comparison_operator"
+	  [(match_operand:GPR 2 "register_operand")
+	   (match_operand:GPR 3 "nonmemory_operand")]))]
   ""
 {
   if (isa_expand_cstore (operands))
@@ -359,11 +426,11 @@
   FAIL;
 })
 
-(define_expand "cbranchsi4"
+(define_expand "cbranch<mode>4"
   [(set (pc)
 	(if_then_else (match_operator 0 "ordered_comparison_operator"
-			[(match_operand:SI 1 "register_operand")
-			 (match_operand:SI 2 "nonmemory_operand")])
+			[(match_operand:GPR 1 "register_operand")
+			 (match_operand:GPR 2 "nonmemory_operand")])
 		      (label_ref (match_operand 3 ""))
 		      (pc)))]
   ""
@@ -373,8 +440,8 @@
 (define_insn "*branch"
   [(set (pc)
 	(if_then_else (match_operator 0 "isa_branch_operator"
-			[(match_operand:SI 1 "reg_or_0_operand" "rZ")
-			 (match_operand:SI 2 "reg_or_0_operand" "rZ")])
+			[(match_operand:X 1 "reg_or_0_operand" "rZ")
+			 (match_operand:X 2 "reg_or_0_operand" "rZ")])
 		      (label_ref (match_operand 3 "" ""))
 		      (pc)))]
   ""
@@ -395,7 +462,7 @@
   [(set_attr "type" "branch")])
 
 (define_insn "indirect_jump"
-  [(set (pc) (match_operand:SI 0 "register_operand" "r"))]
+  [(set (pc) (match_operand:X 0 "register_operand" "r"))]
   ""
 { return ISA_TEXT_JUMP_REGISTER; }
   [(set_attr "type" "branch")])
@@ -405,18 +472,21 @@
 	      (use (label_ref (match_operand 1 "")))])]
   ""
 {
+  operands[0] = convert_modes (Pmode, SImode, operands[0], 0);
   if (CASE_VECTOR_PC_RELATIVE)
     {
-      rtx table = gen_reg_rtx (SImode), to = gen_reg_rtx (SImode);
+      rtx table = gen_reg_rtx (Pmode), to = gen_reg_rtx (Pmode);
       emit_insn (gen_isa_local_address (table,
-					gen_rtx_LABEL_REF (SImode, operands[1])));
-      emit_insn (gen_addsi3 (to, table, operands[0]));
+					gen_rtx_LABEL_REF (Pmode, operands[1])));
+      emit_insn (isa_add (to, table, operands[0]));
       operands[0] = to;
     }
+  emit_jump_insn (gen_isa_tablejump (operands[0], operands[1]));
+  DONE;
 })
 
-(define_insn "*tablejump"
-  [(set (pc) (match_operand:SI 0 "register_operand" "r"))
+(define_insn "isa_tablejump"
+  [(set (pc) (match_operand:X 0 "register_operand" "r"))
    (use (label_ref (match_operand 1 "" "")))]
   ""
 { return ISA_TEXT_JUMP_REGISTER; }
@@ -427,32 +497,32 @@
 ;; thread pointer, and what __tls_get_addr takes for one.  The last three are in the
 ;; global offset table.
 (define_insn "isa_local_address"
-  [(set (match_operand:SI 0 "register_operand" "=r")
-	(unspec:SI [(match_operand:SI 1 "" "")] UNSPEC_LOCAL_ADDRESS))]
+  [(set (match_operand:X 0 "register_operand" "=r")
+	(unspec:X [(match_operand:X 1 "" "")] UNSPEC_LOCAL_ADDRESS))]
   "ISA_HAVE_PIC"
 { return ISA_TEXT_LOCAL_ADDRESS; }
   [(set_attr "type" "two")
    (set (attr "length") (const_int LENGTH_LOCAL_ADDRESS))])
 
 (define_insn "isa_global_address"
-  [(set (match_operand:SI 0 "register_operand" "=r")
-	(unspec:SI [(match_operand:SI 1 "" "")] UNSPEC_GLOBAL_ADDRESS))]
+  [(set (match_operand:X 0 "register_operand" "=r")
+	(unspec:X [(match_operand:X 1 "" "")] UNSPEC_GLOBAL_ADDRESS))]
   "ISA_HAVE_PIC"
 { return ISA_TEXT_GLOBAL_ADDRESS; }
   [(set_attr "type" "load")
    (set (attr "length") (const_int LENGTH_GLOBAL_ADDRESS))])
 
 (define_insn "isa_thread_offset"
-  [(set (match_operand:SI 0 "register_operand" "=r")
-	(unspec:SI [(match_operand:SI 1 "" "")] UNSPEC_LOAD_THREAD_OFFSET))]
+  [(set (match_operand:X 0 "register_operand" "=r")
+	(unspec:X [(match_operand:X 1 "" "")] UNSPEC_LOAD_THREAD_OFFSET))]
   "ISA_HAVE_THREAD_OFFSET"
 { return ISA_TEXT_THREAD_OFFSET; }
   [(set_attr "type" "load")
    (set (attr "length") (const_int LENGTH_THREAD_OFFSET))])
 
 (define_insn "isa_thread_place"
-  [(set (match_operand:SI 0 "register_operand" "=r")
-	(unspec:SI [(match_operand:SI 1 "" "")] UNSPEC_THREAD_PLACE))]
+  [(set (match_operand:X 0 "register_operand" "=r")
+	(unspec:X [(match_operand:X 1 "" "")] UNSPEC_THREAD_PLACE))]
   "ISA_HAVE_THREAD_PLACE"
 { return ISA_TEXT_THREAD_PLACE; }
   [(set_attr "type" "two")
@@ -496,7 +566,7 @@
 })
 
 (define_insn "*sibcall"
-  [(call (mem:SI (match_operand:SI 0 "isa_last_call_operand" "S,j"))
+  [(call (mem:SI (match_operand:X 0 "isa_last_call_operand" "S,j"))
 	 (match_operand 1 "" ""))]
   "SIBLING_CALL_P (insn)"
 { return which_alternative == 0 ? ISA_TEXT_JUMP_NEAR : ISA_TEXT_JUMP_REGISTER; }
@@ -504,7 +574,7 @@
 
 (define_insn "*sibcall_value"
   [(set (match_operand 0 "" "")
-	(call (mem:SI (match_operand:SI 1 "isa_last_call_operand" "S,j"))
+	(call (mem:SI (match_operand:X 1 "isa_last_call_operand" "S,j"))
 	      (match_operand 2 "" "")))]
   "SIBLING_CALL_P (insn)"
 {
@@ -514,9 +584,9 @@
   [(set_attr "type" "call")])
 
 (define_insn "*call"
-  [(call (mem:SI (match_operand:SI 0 "isa_call_operand" "S,r"))
+  [(call (mem:SI (match_operand:X 0 "isa_call_operand" "S,r"))
 	 (match_operand 1 "" ""))
-   (clobber (reg:SI RA_REGNUM))]
+   (clobber (reg:X RA_REGNUM))]
   "!SIBLING_CALL_P (insn)"
 { return isa_call_text (operands[0]); }
   [(set_attr "type" "call")
@@ -526,9 +596,9 @@
 
 (define_insn "*call_value"
   [(set (match_operand 0 "" "")
-	(call (mem:SI (match_operand:SI 1 "isa_call_operand" "S,r"))
+	(call (mem:SI (match_operand:X 1 "isa_call_operand" "S,r"))
 	      (match_operand 2 "" "")))
-   (clobber (reg:SI RA_REGNUM))]
+   (clobber (reg:X RA_REGNUM))]
   "!SIBLING_CALL_P (insn)"
 {
   operands[0] = operands[1];
@@ -579,7 +649,7 @@
 
 (define_insn "*return_to"
   [(simple_return)
-   (use (reg:SI RA_REGNUM))]
+   (use (reg:X RA_REGNUM))]
   ""
 { return isa_return_text (); }
   [(set_attr "type" "branch")

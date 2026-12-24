@@ -222,13 +222,165 @@ isa_low_part (HOST_WIDE_INT value)
   return sext_hwi (value, ISA_LOW_BITS);
 }
 
+/* What makes a number: first one that an instruction loads, then steps.  */
+
+struct isa_number
+{
+  HOST_WIDE_INT start;
+  int count = 0;
+  /* Added, as an int or not; or shifted by so much.  At most each 12 bits need two
+     of these.  */
+  struct { rtx_code code; int by; } steps[16];
+
+  void step (rtx_code code, int by)
+  {
+    gcc_assert (count < (int) ARRAY_SIZE (steps));
+    steps[count++] = { code, by };
+  }
+};
+
+static bool
+isa_is_loaded (HOST_WIDE_INT value)
+{
+  rtx x = GEN_INT (value);
+  return satisfies_constraint_I (x) || satisfies_constraint_U (x);
+}
+
+static isa_number
+isa_make_number (HOST_WIDE_INT value)
+{
+  isa_number made;
+  if (isa_is_loaded (value))
+    {
+      made.start = value;
+      return made;
+    }
+  HOST_WIDE_INT low = isa_low_part (value);
+  if (value == sext_hwi (value, 32))
+    {
+      /* The upper part may be 2^31, which is loaded with that sign: the sum of
+	 32 bits is right.  */
+      made.start = sext_hwi (value - low, 32);
+      made.step (made.start == value - low ? PLUS : SS_PLUS, low);
+      return made;
+    }
+  if (low != 0)
+    {
+      made = isa_make_number ((unsigned HOST_WIDE_INT) value - low);
+      made.step (PLUS, low);
+      return made;
+    }
+  int zeros = ctz_hwi (value);
+  HOST_WIDE_INT rest = value >> zeros;
+  if (zeros >= ISA_UPPER_ZEROS && !isa_is_loaded (rest)
+      && isa_is_loaded (value >> (zeros - ISA_UPPER_ZEROS)))
+    {
+      zeros -= ISA_UPPER_ZEROS;
+      rest = value >> zeros;
+    }
+  made = isa_make_number (rest);
+  made.step (ASHIFT, zeros);
+  return made;
+}
+
+/* The best way to make VALUE.  With zeros at the top, it may be the upper part of
+   something simpler.  */
+
+static isa_number
+isa_best_number (HOST_WIDE_INT value)
+{
+  isa_number best = isa_make_number (value);
+  if (value > 0 && best.count > 1)
+    {
+      int zeros = clz_hwi (value);
+      unsigned HOST_WIDE_INT top = (unsigned HOST_WIDE_INT) value << zeros;
+      for (HOST_WIDE_INT rest : { top, top | ((HOST_WIDE_INT_1U << zeros) - 1) })
+	{
+	  isa_number other = isa_make_number (rest);
+	  if (other.count + 1 < best.count)
+	    {
+	      other.step (LSHIFTRT, zeros);
+	      best = other;
+	    }
+	}
+    }
+  return best;
+}
+
 /* How many instructions load VALUE.  */
 
 static int
 isa_constant_cost (HOST_WIDE_INT value)
 {
-  rtx x = GEN_INT (value);
-  return satisfies_constraint_I (x) || satisfies_constraint_U (x) ? 1 : 2;
+  return ISA_WIDE ? 1 + isa_best_number (value).count : 1 + !isa_is_loaded (value);
+}
+
+/* Operations of registers, whatever their size.  */
+
+#if ISA_WIDE
+#define isa_or gen_iordi3
+#define isa_shift_left gen_ashldi3
+#define isa_shift_right gen_lshrdi3
+#define isa_shift_signed gen_ashrdi3
+#define isa_cbranch gen_cbranchdi4
+#else
+#define isa_or gen_iorsi3
+#define isa_shift_left gen_ashlsi3
+#define isa_shift_right gen_lshrsi3
+#define isa_shift_signed gen_ashrsi3
+#define isa_cbranch gen_cbranchsi4
+#endif
+
+rtx
+isa_add (rtx to, rtx a, rtx b)
+{
+#if ISA_WIDE
+  return gen_adddi3 (to, a, b);
+#else
+  return gen_addsi3 (to, a, b);
+#endif
+}
+
+/* TO = VALUE, for registers of 64 bits.  */
+
+static void
+isa_load_number (rtx to, HOST_WIDE_INT value)
+{
+#if ISA_WIDE
+  isa_number number = isa_best_number (value);
+  rtx from = number.count && can_create_pseudo_p () ? gen_reg_rtx (DImode) : to;
+  rtx_insn *insn = emit_insn (gen_rtx_SET (from, GEN_INT (number.start)));
+
+  for (int i = 0; i < number.count; i++)
+    {
+      rtx next = (i + 1 < number.count && can_create_pseudo_p ()
+		  ? gen_reg_rtx (DImode) : to);
+      rtx by = GEN_INT (number.steps[i].by);
+      switch (number.steps[i].code)
+	{
+	case PLUS:
+	  insn = emit_insn (gen_adddi3 (next, from, by));
+	  break;
+	case SS_PLUS:
+	  insn = emit_insn (gen_addsi3_extended (next, gen_lowpart (SImode, from),
+						 by));
+	  break;
+	case ASHIFT:
+	  insn = emit_insn (gen_ashldi3 (next, from, by));
+	  break;
+	default:
+	  insn = emit_insn (gen_lshrdi3 (next, from, by));
+	  break;
+	}
+      from = next;
+    }
+  if (number.count)
+    set_unique_reg_note (insn, REG_EQUAL, GEN_INT (value));
+#else
+  (void) to;
+  (void) value;
+  gcc_unreachable ();
+#endif
 }
 
 static bool
@@ -239,7 +391,8 @@ isa_legitimate_constant_p (machine_mode mode, rtx x)
     case CONST_INT:
       return true;
     case CONST_DOUBLE:
-      return mode == SFmode || mode == HFmode || x == CONST0_RTX (mode);
+      return (mode == SFmode || mode == HFmode || (ISA_WIDE && mode == DFmode)
+	      || x == CONST0_RTX (mode));
     case CONST:
       /* That takes a second register: not something to make again anywhere.  */
       if (flag_pic && SYMBOL_REF_P (XEXP (XEXP (x, 0), 0))
@@ -388,7 +541,7 @@ isa_legitimize_tls (rtx x)
 	  if (!ISA_HAVE_THREAD_OFFSET)
 	    sorry ("thread-local variables in position-independent code");
 	  emit_insn (gen_isa_thread_offset (offset, x));
-	  emit_insn (gen_addsi3 (base, offset, isa_thread_pointer ()));
+	  emit_insn (isa_add (base, offset, isa_thread_pointer ()));
 	}
       if (!satisfies_constraint_Q (GEN_INT (more)))
 	return gen_rtx_PLUS (Pmode, base,
@@ -399,7 +552,7 @@ isa_legitimize_tls (rtx x)
   x = plus_constant (Pmode, gen_rtx_CONST (Pmode, x), more);
   x = isa_split_symbol (x, NULL_RTX);
   base = gen_reg_rtx (Pmode);
-  emit_insn (gen_addsi3 (base, XEXP (x, 0), isa_thread_pointer ()));
+  emit_insn (isa_add (base, XEXP (x, 0), isa_thread_pointer ()));
   return gen_rtx_LO_SUM (Pmode, base, XEXP (x, 1));
 }
 
@@ -469,36 +622,47 @@ isa_expand_move (machine_mode mode, rtx to, rtx from)
   if (!register_operand (to, mode) && !reg_or_0_operand (from, mode))
     from = force_reg (mode, from);
 
-  if (mode != SImode && CONSTANT_P (from) && !isa_move_operand (from, mode))
+  if (mode != SImode && mode != word_mode && CONSTANT_P (from)
+      && !isa_move_operand (from, mode))
     {
       /* Its bits, as a number.  */
-      if (mode == SFmode)
-	from = simplify_gen_subreg (SImode, from, SFmode, 0);
-      else if (mode == HFmode)
-	from = simplify_gen_subreg (HImode, from, HFmode, 0);
+      machine_mode bits = (mode == DFmode ? DImode : mode == SFmode ? SImode
+			   : HImode);
+      if (SCALAR_FLOAT_MODE_P (mode))
+	from = simplify_gen_subreg (bits, from, mode, 0);
       gcc_assert (from && CONST_INT_P (from));
-      if (ISA_HELD_MODE_P (mode))
+      if (ISA_HELD_MODE_P (mode)
+	  || (ISA_WIDE && SCALAR_FLOAT_MODE_P (mode) && can_create_pseudo_p ()))
 	{
-	  machine_mode bits = mode == HFmode ? HImode : SImode;
 	  emit_move_insn (to, gen_lowpart (mode, force_reg (bits, from)));
+	  return;
+	}
+      if (mode == DFmode)
+	{
+	  isa_expand_move (bits, gen_lowpart (bits, to), from);
 	  return;
 	}
       to = gen_lowpart (SImode, to);
       mode = SImode;
     }
 
+  if (mode == DImode && CONST_INT_P (from) && !isa_move_operand (from, mode))
+    {
+      isa_load_number (to, INTVAL (from));
+      return;
+    }
   if (mode == SImode && CONST_INT_P (from) && !isa_move_operand (from, mode))
     {
       HOST_WIDE_INT low = isa_low_part (INTVAL (from));
-      rtx high = isa_new_register (to);
+      rtx high = can_create_pseudo_p () ? gen_reg_rtx (SImode) : to;
       emit_insn (gen_rtx_SET (high, gen_int_mode (INTVAL (from) - low, SImode)));
       rtx_insn *insn = emit_insn (gen_addsi3 (to, high, GEN_INT (low)));
       set_unique_reg_note (insn, REG_EQUAL, from);
       return;
     }
-  if (mode == SImode && isa_tls_p (from))
+  if (mode == word_mode && isa_tls_p (from))
     from = isa_legitimize_tls (from);
-  else if (mode == SImode && isa_symbolic_p (from))
+  else if (mode == word_mode && isa_symbolic_p (from))
     from = (ISA_BY_DISTANCE && !isa_thread_offset_p (from)
 	    ? isa_load_symbol (from, to)
 	    : isa_split_symbol (from, to));
@@ -511,8 +675,8 @@ void
 isa_expand_pair (rtx to, rtx low, rtx high)
 {
   emit_clobber (to);
-  emit_move_insn (gen_lowpart (SImode, to), low);
-  emit_move_insn (gen_highpart (SImode, to), high);
+  emit_move_insn (gen_lowpart (word_mode, to), low);
+  emit_move_insn (gen_highpart (word_mode, to), high);
 }
 
 /* Does the move of a double in OPERANDS not use a register for floating-point
@@ -568,15 +732,16 @@ isa_two_p (rtx_insn *insn)
   return recog_memoized (insn) >= 0 && get_attr_type (insn) == TYPE_TWO;
 }
 
-/* TO = FROM, a QImode or HImode register, extended by shifts.  */
+/* TO = FROM, a register of less than a word, extended by shifts.  */
 
 void
 isa_split_extend (rtx to, rtx from, bool is_unsigned)
 {
-  rtx up = GEN_INT (GET_MODE (from) == QImode ? 24 : 16);
-  emit_insn (gen_ashlsi3 (to, gen_lowpart (SImode, from), up));
-  emit_insn (is_unsigned ? gen_lshrsi3 (to, to, up)
-			 : gen_ashrsi3 (to, to, up));
+  rtx up = GEN_INT (BITS_PER_WORD - GET_MODE_BITSIZE (GET_MODE (from)));
+  to = gen_lowpart (word_mode, to);
+  emit_insn (isa_shift_left (to, gen_lowpart (word_mode, from), up));
+  emit_insn (is_unsigned ? isa_shift_right (to, to, up)
+			 : isa_shift_signed (to, to, up));
 }
 
 /* Comparisons.  */
@@ -586,12 +751,21 @@ isa_split_extend (rtx to, rtx from, bool is_unsigned)
 static bool
 isa_try_compare (rtx to, rtx_code code, rtx a, rtx b)
 {
-  if (isa_try_set (to, gen_rtx_fmt_ee (code, SImode, a, b)))
+  if (isa_try_set (to, gen_rtx_fmt_ee (code, word_mode, a, b)))
     return true;
-  rtx in = register_operand (b, SImode) ? b : force_reg (SImode, b);
-  return (isa_try_set (to, gen_rtx_fmt_ee (code, SImode, a, in))
-	  || isa_try_set (to, gen_rtx_fmt_ee (swap_condition (code), SImode,
+  rtx in = register_operand (b, word_mode) ? b : force_reg (word_mode, b);
+  return (isa_try_set (to, gen_rtx_fmt_ee (code, word_mode, a, in))
+	  || isa_try_set (to, gen_rtx_fmt_ee (swap_condition (code), word_mode,
 					      in, a)));
+}
+
+/* X with its sign above, if it is an int in a register that is longer.  */
+
+static rtx
+isa_whole (rtx x)
+{
+  return (GET_MODE (x) == VOIDmode || GET_MODE (x) == word_mode
+	  ? x : convert_modes (word_mode, GET_MODE (x), x, 0));
 }
 
 /* The same in two or three; with branches if this returns false.  */
@@ -599,13 +773,13 @@ isa_try_compare (rtx to, rtx_code code, rtx a, rtx b)
 bool
 isa_expand_cstore (rtx *operands)
 {
-  rtx to = operands[0], a = operands[2], b = operands[3];
+  rtx to = operands[0], a = isa_whole (operands[2]), b = isa_whole (operands[3]);
   rtx_code code = GET_CODE (operands[1]);
 
   /* x <= 5 is x < 6.  */
   if (CONST_INT_P (b))
     {
-      HOST_WIDE_INT next = trunc_int_for_mode (INTVAL (b) + 1, SImode);
+      HOST_WIDE_INT next = trunc_int_for_mode (INTVAL (b) + 1, word_mode);
       rtx_code strict = code == LE || code == GT ? LT : LTU;
       if (code == LE || code == GT
 	  ? next > INTVAL (b)
@@ -620,7 +794,7 @@ isa_expand_cstore (rtx *operands)
     {
       if (!isa_try_compare (to, code, a, b))
 	{
-	  a = expand_binop (SImode, xor_optab, a, b, NULL_RTX, 1, OPTAB_WIDEN);
+	  a = expand_binop (word_mode, xor_optab, a, b, NULL_RTX, 1, OPTAB_WIDEN);
 	  b = const0_rtx;
 	}
       else
@@ -628,10 +802,10 @@ isa_expand_cstore (rtx *operands)
     }
   if (isa_try_compare (to, code, a, b))
     return true;
-  rtx opposite = gen_reg_rtx (SImode);
+  rtx opposite = gen_reg_rtx (word_mode);
   if (!isa_try_compare (opposite, reverse_condition (code), a, b))
     return false;
-  rtx one = expand_binop (SImode, xor_optab, opposite, const1_rtx, to, 1,
+  rtx one = expand_binop (word_mode, xor_optab, opposite, const1_rtx, to, 1,
 			  OPTAB_WIDEN);
   if (one != to)
     emit_move_insn (to, one);
@@ -646,14 +820,14 @@ isa_compare_numbers (rtx to, rtx_code code, rtx a, rtx b)
 {
   auto set = [] (rtx to, rtx_code code, rtx a, rtx b)
     {
-      emit_insn (gen_rtx_SET (to, gen_rtx_fmt_ee (code, SImode, a, b)));
+      emit_insn (gen_rtx_SET (to, gen_rtx_fmt_ee (code, word_mode, a, b)));
     };
   auto both = [&] (rtx_code of, rtx a, rtx b, rtx c, rtx d, optab with)
     {
-      rtx x = gen_reg_rtx (SImode), y = gen_reg_rtx (SImode);
+      rtx x = gen_reg_rtx (word_mode), y = gen_reg_rtx (word_mode);
       set (x, of, a, b);
       set (y, of, c, d);
-      rtx all = expand_binop (SImode, with, x, y, to, 1, OPTAB_DIRECT);
+      rtx all = expand_binop (word_mode, with, x, y, to, 1, OPTAB_DIRECT);
       if (all != to)
 	emit_move_insn (to, all);
     };
@@ -695,9 +869,9 @@ isa_compare_numbers (rtx to, rtx_code code, rtx a, rtx b)
 void
 isa_expand_number_cstore (rtx *operands)
 {
-  rtx to = gen_reg_rtx (SImode);
+  rtx to = gen_reg_rtx (word_mode);
   if (isa_compare_numbers (to, GET_CODE (operands[1]), operands[2], operands[3]))
-    to = expand_binop (SImode, xor_optab, to, const1_rtx, operands[0], 1,
+    to = expand_binop (word_mode, xor_optab, to, const1_rtx, operands[0], 1,
 		       OPTAB_WIDEN);
   if (to != operands[0])
     emit_move_insn (operands[0], to);
@@ -706,12 +880,12 @@ isa_expand_number_cstore (rtx *operands)
 void
 isa_expand_number_cbranch (rtx *operands)
 {
-  rtx is = gen_reg_rtx (SImode);
+  rtx is = gen_reg_rtx (word_mode);
   rtx_code code = (isa_compare_numbers (is, GET_CODE (operands[0]), operands[1],
 					operands[2])
 		   ? EQ : NE);
   rtx test = gen_rtx_fmt_ee (code, VOIDmode, is, const0_rtx);
-  emit_jump_insn (gen_cbranchsi4 (test, is, const0_rtx, operands[3]));
+  emit_jump_insn (isa_cbranch (test, is, const0_rtx, operands[3]));
 }
 
 static const struct
@@ -750,9 +924,9 @@ void
 isa_expand_cbranch (rtx *operands)
 {
   rtx_code code = GET_CODE (operands[0]);
-  rtx a = operands[1], b = operands[2];
-  if (!reg_or_0_operand (b, SImode))
-    b = force_reg (SImode, b);
+  rtx a = isa_whole (operands[1]), b = isa_whole (operands[2]);
+  if (!reg_or_0_operand (b, word_mode))
+    b = force_reg (word_mode, b);
   if (!isa_branch_text (code) && isa_branch_text (swap_condition (code)))
     {
       std::swap (a, b);
@@ -760,13 +934,13 @@ isa_expand_cbranch (rtx *operands)
     }
   else if (!isa_branch_p (code))
     {
-      rtx swapped = gen_reg_rtx (SImode);
-      rtx all[] = { swapped, gen_rtx_fmt_ee (code, SImode, a, b), a, b };
+      rtx swapped = gen_reg_rtx (word_mode);
+      rtx all[] = { swapped, gen_rtx_fmt_ee (code, word_mode, a, b), a, b };
       if (!isa_expand_cstore (all))
 	sorry ("this instruction set cannot compare for %qs",
 	       GET_RTX_NAME (code));
       a = swapped;
-      b = force_reg (SImode, const0_rtx);
+      b = force_reg (word_mode, const0_rtx);
       if (ISA_ZERO >= 0)
 	b = const0_rtx;
       code = NE;
@@ -871,7 +1045,7 @@ isa_part_of_instruction_p (rtx x, int code)
     default:
       return false;
     }
-  enum insn_code icode = optab_handler (op, SImode);
+  enum insn_code icode = optab_handler (op, word_mode);
   return icode != CODE_FOR_nothing && insn_operand_matches (icode, 2, x);
 }
 
@@ -899,7 +1073,7 @@ isa_rtx_costs (rtx x, machine_mode mode, int outer_code, int, int *total,
     {
     case SET:
       /* What gives a register its value costs what computes that.  */
-      if (!register_operand (SET_DEST (x), SImode)
+      if (!register_operand (SET_DEST (x), word_mode)
 	  || !(ARITHMETIC_P (SET_SRC (x)) || UNARY_P (SET_SRC (x))
 	       || REG_P (SET_SRC (x)) || GET_CODE (SET_SRC (x)) == IF_THEN_ELSE))
 	return false;
@@ -925,7 +1099,7 @@ isa_rtx_costs (rtx x, machine_mode mode, int outer_code, int, int *total,
       *total = COSTS_N_INSNS (2);
       return true;
     case MULT:
-      if (optab_handler (smul_optab, SImode) == CODE_FOR_nothing)
+      if (optab_handler (smul_optab, word_mode) == CODE_FOR_nothing)
 	*total = COSTS_N_INSNS (speed ? 30 : 4);
       else
 	*total = COSTS_N_INSNS (speed ? isa_tune->multiply : 1);
@@ -953,9 +1127,9 @@ isa_expand_choice (rtx *operands)
   enum rtx_code code = GET_CODE (operands[1]);
   rtx a = XEXP (operands[1], 0), b = XEXP (operands[1], 1);
   rtx yes = operands[2], no = operands[3], condition;
-  if (!can_create_pseudo_p () || GET_MODE (a) != SImode)
+  if (!can_create_pseudo_p () || GET_MODE (a) != word_mode)
     return false;
-  a = force_reg (SImode, a);
+  a = force_reg (word_mode, a);
   if (code != EQ && code != NE)
     {
       /* For "less" there is an instruction, for its opposite not always.  */
@@ -964,15 +1138,15 @@ isa_expand_choice (rtx *operands)
 	  code = reverse_condition (code);
 	  std::swap (yes, no);
 	}
-      condition = gen_reg_rtx (SImode);
-      rtx set[4] = { condition, gen_rtx_fmt_ee (code, SImode, a, b), a, b };
+      condition = gen_reg_rtx (word_mode);
+      rtx set[4] = { condition, gen_rtx_fmt_ee (code, word_mode, a, b), a, b };
       if (!isa_expand_cstore (set))
 	return false;
     }
   else if (b == const0_rtx)
     condition = a;
   else /* A difference is as good as a comparison.  */
-    condition = force_reg (SImode, expand_simple_binop (SImode, XOR, a, b,
+    condition = force_reg (word_mode, expand_simple_binop (word_mode, XOR, a, b,
 							NULL_RTX, 0,
 							OPTAB_WIDEN));
   if (code == EQ)
@@ -981,9 +1155,9 @@ isa_expand_choice (rtx *operands)
     no = const0_rtx;
   auto zero_if = [&] (enum rtx_code when, rtx otherwise, rtx to)
     {
-      rtx test = gen_rtx_fmt_ee (when, SImode, condition, const0_rtx);
-      otherwise = force_reg (SImode, otherwise);
-      emit_insn (gen_rtx_SET (to, gen_rtx_IF_THEN_ELSE (SImode, test, const0_rtx,
+      rtx test = gen_rtx_fmt_ee (when, word_mode, condition, const0_rtx);
+      otherwise = force_reg (word_mode, otherwise);
+      emit_insn (gen_rtx_SET (to, gen_rtx_IF_THEN_ELSE (word_mode, test, const0_rtx,
 							otherwise)));
       return to;
     };
@@ -993,9 +1167,9 @@ isa_expand_choice (rtx *operands)
     zero_if (NE, no, operands[0]);
   else
     {
-      yes = zero_if (EQ, yes, gen_reg_rtx (SImode));
-      no = zero_if (NE, no, gen_reg_rtx (SImode));
-      emit_insn (gen_iorsi3 (operands[0], yes, no));
+      yes = zero_if (EQ, yes, gen_reg_rtx (word_mode));
+      no = zero_if (NE, no, gen_reg_rtx (word_mode));
+      emit_insn (isa_or (operands[0], yes, no));
     }
   return true;
 }
@@ -1516,7 +1690,7 @@ isa_asm_trampoline_template (FILE *file)
 			    plus_constant (Pmode, here,
 					   ISA_TRAMPOLINE_WORDS - ISA_BYTES
 					   + i * UNITS_PER_WORD));
-      output_asm_insn (ISA_TEXT_LOAD32, ops);
+      output_asm_insn (ISA_TEXT_LOAD_WORD, ops);
     }
   output_asm_insn (ISA_TEXT_JUMP_REGISTER, &here);
   if (ISA_CODE_BYTES < ISA_BYTES)
@@ -1591,7 +1765,7 @@ isa_output_mi_thunk (FILE *file, tree thunk, HOST_WIDE_INT delta,
 	  emit_move_insn (number, by);
 	  by = number;
 	}
-      emit_insn (gen_addsi3 (to, from, by));
+      emit_insn (isa_add (to, from, by));
     };
   if (delta)
     add (object, object, delta);
@@ -1600,7 +1774,7 @@ isa_output_mi_thunk (FILE *file, tree thunk, HOST_WIDE_INT delta,
       emit_move_insn (sum, gen_rtx_MEM (Pmode, object));
       add (sum, sum, vcall_offset);
       emit_move_insn (sum, gen_rtx_MEM (Pmode, sum));
-      emit_insn (gen_addsi3 (object, object, sum));
+      emit_insn (isa_add (object, object, sum));
     }
   /* The register is in TAIL_REGS: it is not ISA_TEMPORARY.  */
   rtx to = XEXP (DECL_RTL (function), 0);
@@ -1780,7 +1954,7 @@ isa_adjust_stack (HOST_WIDE_INT bytes, bool is_related)
       emit_move_insn (by, GEN_INT (bytes));
     }
   rtx_insn *insn
-    = emit_insn (gen_addsi3 (stack_pointer_rtx, stack_pointer_rtx, by));
+    = emit_insn (isa_add (stack_pointer_rtx, stack_pointer_rtx, by));
   if (is_related)
     {
       RTX_FRAME_RELATED_P (insn) = 1;
@@ -1889,7 +2063,7 @@ isa_expand_prologue (void)
   if (frame_pointer_needed)
     {
       rtx_insn *insn
-	= emit_insn (gen_addsi3 (hard_frame_pointer_rtx, stack_pointer_rtx,
+	= emit_insn (isa_add (hard_frame_pointer_rtx, stack_pointer_rtx,
 				 GEN_INT (first - f.above)));
       RTX_FRAME_RELATED_P (insn) = 1;
     }
@@ -1915,7 +2089,7 @@ isa_expand_epilogue (isa_end end)
   if (f.total () || frame_pointer_needed)
     emit_insn (gen_blockage ());
   if (cfun->calls_alloca)
-    emit_insn (gen_addsi3 (stack_pointer_rtx, hard_frame_pointer_rtx,
+    emit_insn (isa_add (stack_pointer_rtx, hard_frame_pointer_rtx,
 			   GEN_INT (f.above - first)));
   else
     isa_adjust_stack (f.total () - first, !frame_pointer_needed);
@@ -1924,7 +2098,7 @@ isa_expand_epilogue (isa_end end)
     emit_insn (gen_blockage ());
   isa_adjust_stack (first, true);
   if (is_eh_return)
-    emit_insn (gen_addsi3 (stack_pointer_rtx, stack_pointer_rtx,
+    emit_insn (isa_add (stack_pointer_rtx, stack_pointer_rtx,
 			   EH_RETURN_STACKADJ_RTX));
   if (end == ISA_CALLS)
     {
@@ -2110,14 +2284,15 @@ isa_print_operand (FILE *file, rtx x, int code)
       return;
     case 'B':
       {
-	unsigned HOST_WIDE_INT bits = UINTVAL (x) & 0xffffffff;
+	unsigned HOST_WIDE_INT all = GET_MODE_MASK (word_mode);
+	unsigned HOST_WIDE_INT bits = UINTVAL (x) & all;
 	if (!pow2p_hwi (bits))
-	  bits = ~bits & 0xffffffff;
+	  bits = ~bits & all;
 	fprintf (file, "%d", exact_log2 (bits));
       }
       return;
     case 'R':
-      fprintf (file, "%d", (int) (-UINTVAL (x) & 31));
+      fprintf (file, "%d", (int) (-UINTVAL (x) & (BITS_PER_WORD - 1)));
       return;
     case 0:
       break;

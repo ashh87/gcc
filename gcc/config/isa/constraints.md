@@ -41,7 +41,8 @@
 (define_constraint "U"
   "A number with only an upper part."
   (and (match_code "const_int")
-       (match_test "(ival & ((HOST_WIDE_INT_1 << ISA_UPPER_ZEROS) - 1)) == 0")))
+       (match_test "(ival & ((HOST_WIDE_INT_1 << ISA_UPPER_ZEROS) - 1)) == 0
+		    && ival == sext_hwi (ival, 32)")))
 
 (define_constraint "Z"
   "Zero, for which there is a register."

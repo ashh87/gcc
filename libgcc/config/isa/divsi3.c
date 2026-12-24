@@ -24,54 +24,63 @@
 
 /* By zero, as the instructions of RISC-V: all ones, and the dividend.  */
 
-static inline unsigned
-divide (unsigned a, unsigned b, unsigned *rest)
-{
-  unsigned quotient = 0, left = 0;
-  for (int i = 0; i < 32; i++)
-    {
-      unsigned carry = left >> 31;
-      left = left << 1 | a >> 31;
-      a <<= 1;
-      quotient <<= 1;
-      if (carry || left >= b)
-	{
-	  left -= b;
-	  quotient |= 1;
-	}
-    }
-  *rest = left;
-  return quotient;
+#define DIVIDE(MODE, TYPE)						\
+static inline unsigned TYPE						\
+divide_##MODE (unsigned TYPE a, unsigned TYPE b, unsigned TYPE *rest)	\
+{									\
+  const int top = sizeof (TYPE) * 8 - 1;				\
+  unsigned TYPE quotient = 0, left = 0;					\
+  for (int i = 0; i <= top; i++)					\
+    {									\
+      unsigned TYPE carry = left >> top;				\
+      left = left << 1 | a >> top;					\
+      a <<= 1;								\
+      quotient <<= 1;							\
+      if (carry || left >= b)						\
+	{								\
+	  left -= b;							\
+	  quotient |= 1;						\
+	}								\
+    }									\
+  *rest = left;								\
+  return quotient;							\
+}									\
+									\
+unsigned TYPE								\
+__udiv##MODE##3 (unsigned TYPE a, unsigned TYPE b)			\
+{									\
+  unsigned TYPE rest;							\
+  return divide_##MODE (a, b, &rest);					\
+}									\
+									\
+unsigned TYPE								\
+__umod##MODE##3 (unsigned TYPE a, unsigned TYPE b)			\
+{									\
+  unsigned TYPE rest;							\
+  divide_##MODE (a, b, &rest);						\
+  return rest;								\
+}									\
+									\
+TYPE									\
+__div##MODE##3 (TYPE a, TYPE b)						\
+{									\
+  unsigned TYPE rest;							\
+  unsigned TYPE q = divide_##MODE (a < 0 ? -(unsigned TYPE) a : a,	\
+				   b < 0 ? -(unsigned TYPE) b : b,	\
+				   &rest);				\
+  return b && (a < 0) != (b < 0) ? -q : q;				\
+}									\
+									\
+TYPE									\
+__mod##MODE##3 (TYPE a, TYPE b)						\
+{									\
+  unsigned TYPE rest;							\
+  divide_##MODE (a < 0 ? -(unsigned TYPE) a : a,			\
+		 b < 0 ? -(unsigned TYPE) b : b, &rest);		\
+  return a < 0 ? -rest : rest;						\
 }
 
-unsigned
-__udivsi3 (unsigned a, unsigned b)
-{
-  unsigned rest;
-  return divide (a, b, &rest);
-}
-
-unsigned
-__umodsi3 (unsigned a, unsigned b)
-{
-  unsigned rest;
-  divide (a, b, &rest);
-  return rest;
-}
-
-int
-__divsi3 (int a, int b)
-{
-  unsigned rest;
-  unsigned q = divide (a < 0 ? -(unsigned) a : a, b < 0 ? -(unsigned) b : b,
-		       &rest);
-  return b && (a < 0) != (b < 0) ? -q : q;
-}
-
-int
-__modsi3 (int a, int b)
-{
-  unsigned rest;
-  divide (a < 0 ? -(unsigned) a : a, b < 0 ? -(unsigned) b : b, &rest);
-  return a < 0 ? -rest : rest;
-}
+DIVIDE (si, int)
+#if __SIZEOF_LONG__ == 8
+DIVIDE (di, long)
+#endif

@@ -1146,10 +1146,18 @@ mn10300-*-*)
 	tmake_file=t-fdpbit
 	;;
 isa-*-elf)
-	tmake_file="$tmake_file isa/t-isa t-softfp"
+	tmake_file="$tmake_file isa/t-isa"
+	if test "${host_address}" = 64; then
+		tmake_file="$tmake_file isa/t-isa64"
+	fi
+	tmake_file="$tmake_file t-softfp"
 	;;
 isa-*-linux*)
-	tmake_file="$tmake_file isa/t-isa t-softfp"
+	tmake_file="$tmake_file isa/t-isa"
+	if test "${host_address}" = 64; then
+		tmake_file="$tmake_file isa/t-isa64"
+	fi
+	tmake_file="$tmake_file t-softfp"
 	;;
 moxie-*-elf | moxie-*-moxiebox* | moxie-*-uclinux* | moxie-*-rtems*)
 	tmake_file="$tmake_file moxie/t-moxie t-softfp-sfdf t-softfp-excl t-softfp"

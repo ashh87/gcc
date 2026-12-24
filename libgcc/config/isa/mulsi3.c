@@ -22,12 +22,18 @@
    see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
    <http://www.gnu.org/licenses/>.  */
 
-unsigned
-__mulsi3 (unsigned a, unsigned b)
-{
-  unsigned product = 0;
-  for (; a; a >>= 1, b <<= 1)
-    if (a & 1)
-      product += b;
-  return product;
+#define MULTIPLY(NAME, TYPE)		\
+TYPE					\
+NAME (TYPE a, TYPE b)			\
+{					\
+  TYPE product = 0;			\
+  for (; a; a >>= 1, b <<= 1)		\
+    if (a & 1)				\
+      product += b;			\
+  return product;			\
 }
+
+MULTIPLY (__mulsi3, unsigned)
+#if __SIZEOF_LONG__ == 8
+MULTIPLY (__muldi3, unsigned long)
+#endif
