@@ -1392,12 +1392,15 @@ isa_epilogue_uses (int)
 #define ISA_TRAMPOLINE_WORDS (4 * ISA_BYTES)
 
 static void
-isa_asm_trampoline_template (FILE *)
+isa_asm_trampoline_template (FILE *file)
 {
 #ifdef ISA_TEXT_NEXT
   gcc_assert (ISA_TRAMPOLINE_WORDS % UNITS_PER_WORD == 0);
   rtx here = gen_rtx_REG (Pmode, ISA_TEMPORARY);
   rtx ops[] = { here, NULL_RTX };
+  /* Its size is fixed.  */
+  if (ISA_CODE_BYTES < ISA_BYTES)
+    fputs ("\t.option\tpush\n\t.option\tnorvc\n", file);
   output_asm_insn (ISA_TEXT_NEXT, ops);
   for (int i = 0; i < 2; i++)
     {
@@ -1409,9 +1412,12 @@ isa_asm_trampoline_template (FILE *)
       output_asm_insn (ISA_TEXT_LOAD32, ops);
     }
   output_asm_insn (ISA_TEXT_JUMP_REGISTER, &here);
+  if (ISA_CODE_BYTES < ISA_BYTES)
+    fputs ("\t.option\tpop\n", file);
   assemble_aligned_integer (UNITS_PER_WORD, const0_rtx);
   assemble_aligned_integer (UNITS_PER_WORD, const0_rtx);
 #else
+  (void) file;
   sorry ("no instruction gives the address of the next one to any register, "
 	 "so nested functions have no address");
 #endif
