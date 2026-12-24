@@ -31,6 +31,7 @@ extern void isa_expand_move (machine_mode, rtx, rtx);
 extern void isa_expand_pair (rtx, rtx, rtx);
 extern bool isa_two_p (rtx_insn *);
 extern void isa_split_extend (rtx, rtx, bool);
+extern bool isa_expand_choice (rtx *);
 extern bool isa_expand_cstore (rtx *);
 extern void isa_expand_number_cstore (rtx *);
 extern void isa_expand_number_cbranch (rtx *);

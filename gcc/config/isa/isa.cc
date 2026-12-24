@@ -351,10 +351,10 @@ isa_thread_pointer (void)
 }
 
 /* The address of X, a thread-local variable, as a register and the lower part
-   of its offset.  In a program every variable has its place from the start,
-   whatever model it asks for.  So it has in a shared object, which hence must be
-   loaded with the program; only the offset is in the global offset table, as it
-   is for variables from there.  */
+   of its offset.  A program and what is loaded with it have their variables at
+   the same places for every thread, as offsets that are known or in the global
+   offset table.  A library may come later: what is there only says which
+   variable it is, and __tls_get_addr where the thread has it.  */
 
 static rtx
 isa_legitimize_tls (rtx x)
@@ -851,6 +851,30 @@ isa_branch_cost (bool speed)
   return speed ? 1 + isa_tune->jump / 2 : 2;
 }
 
+/* Is there an instruction for CODE of a register and the number X?  */
+
+static bool
+isa_part_of_instruction_p (rtx x, int code)
+{
+  optab op;
+  switch (code)
+    {
+    case AND:
+      op = and_optab;
+      break;
+    case IOR:
+      op = ior_optab;
+      break;
+    case XOR:
+      op = xor_optab;
+      break;
+    default:
+      return false;
+    }
+  enum insn_code icode = optab_handler (op, SImode);
+  return icode != CODE_FOR_nothing && insn_operand_matches (icode, 2, x);
+}
+
 static bool
 isa_rtx_costs (rtx x, machine_mode mode, int outer_code, int, int *total,
 	       bool speed)
@@ -873,10 +897,24 @@ isa_rtx_costs (rtx x, machine_mode mode, int outer_code, int, int *total,
       }
   switch (GET_CODE (x))
     {
+    case SET:
+      /* What gives a register its value costs what computes that.  */
+      if (!register_operand (SET_DEST (x), SImode)
+	  || !(ARITHMETIC_P (SET_SRC (x)) || UNARY_P (SET_SRC (x))
+	       || REG_P (SET_SRC (x)) || GET_CODE (SET_SRC (x)) == IF_THEN_ELSE))
+	return false;
+      *total = MAX (COSTS_N_INSNS (1),
+		    rtx_cost (SET_SRC (x), GET_MODE (SET_DEST (x)), SET, 1,
+			      speed));
+      return true;
+    case IF_THEN_ELSE:
+      *total = COSTS_N_INSNS (1);
+      return true;
     case CONST_INT:
       if (outer_code == SET)
 	*total = COSTS_N_INSNS (isa_constant_cost (INTVAL (x)));
-      else if (satisfies_constraint_Q (x))
+      else if (satisfies_constraint_Q (x)
+	       || isa_part_of_instruction_p (x, outer_code))
 	*total = 0;
       else
 	*total = COSTS_N_INSNS (isa_constant_cost (INTVAL (x)));
@@ -904,6 +942,62 @@ isa_rtx_costs (rtx x, machine_mode mode, int outer_code, int, int *total,
     default:
       return false;
     }
+}
+
+/* Emit OPERANDS[0] = OPERANDS[1] ? OPERANDS[2] : OPERANDS[3] without a branch, if
+   possible: with instructions that give 0 if a register is 0, or if it is not.  */
+
+bool
+isa_expand_choice (rtx *operands)
+{
+  enum rtx_code code = GET_CODE (operands[1]);
+  rtx a = XEXP (operands[1], 0), b = XEXP (operands[1], 1);
+  rtx yes = operands[2], no = operands[3], condition;
+  if (!can_create_pseudo_p () || GET_MODE (a) != SImode)
+    return false;
+  a = force_reg (SImode, a);
+  if (code != EQ && code != NE)
+    {
+      /* For "less" there is an instruction, for its opposite not always.  */
+      if (code == LE || code == LEU || code == GE || code == GEU)
+	{
+	  code = reverse_condition (code);
+	  std::swap (yes, no);
+	}
+      condition = gen_reg_rtx (SImode);
+      rtx set[4] = { condition, gen_rtx_fmt_ee (code, SImode, a, b), a, b };
+      if (!isa_expand_cstore (set))
+	return false;
+    }
+  else if (b == const0_rtx)
+    condition = a;
+  else /* A difference is as good as a comparison.  */
+    condition = force_reg (SImode, expand_simple_binop (SImode, XOR, a, b,
+							NULL_RTX, 0,
+							OPTAB_WIDEN));
+  if (code == EQ)
+    std::swap (yes, no);
+  if (rtx_equal_p (no, condition))
+    no = const0_rtx;
+  auto zero_if = [&] (enum rtx_code when, rtx otherwise, rtx to)
+    {
+      rtx test = gen_rtx_fmt_ee (when, SImode, condition, const0_rtx);
+      otherwise = force_reg (SImode, otherwise);
+      emit_insn (gen_rtx_SET (to, gen_rtx_IF_THEN_ELSE (SImode, test, const0_rtx,
+							otherwise)));
+      return to;
+    };
+  if (no == const0_rtx)
+    zero_if (EQ, yes, operands[0]);
+  else if (yes == const0_rtx)
+    zero_if (NE, no, operands[0]);
+  else
+    {
+      yes = zero_if (EQ, yes, gen_reg_rtx (SImode));
+      no = zero_if (NE, no, gen_reg_rtx (SImode));
+      emit_insn (gen_iorsi3 (operands[0], yes, no));
+    }
+  return true;
 }
 
 /* What one instruction does costs one, however much it is: fused operations
@@ -1979,7 +2073,9 @@ isa_print_operand_address (FILE *file, machine_mode, rtx address)
    A  its register
    h  the upper part of a symbol's address
    L  the rest of it
-   U  a number, as the instruction for upper parts shows it  */
+   U  a number, as the instruction for upper parts shows it
+   B  which bit is the only one, or the only one that is not, in a number
+   R  how far a rotation to the other side goes for the same  */
 
 static void
 isa_print_operand (FILE *file, rtx x, int code)
@@ -2011,6 +2107,17 @@ isa_print_operand (FILE *file, rtx x, int code)
     case 'U':
       fprintf (file, HOST_WIDE_INT_PRINT_DEC,
 	       (UINTVAL (x) & 0xffffffff) >> ISA_UPPER_SHIFT);
+      return;
+    case 'B':
+      {
+	unsigned HOST_WIDE_INT bits = UINTVAL (x) & 0xffffffff;
+	if (!pow2p_hwi (bits))
+	  bits = ~bits & 0xffffffff;
+	fprintf (file, "%d", exact_log2 (bits));
+      }
+      return;
+    case 'R':
+      fprintf (file, "%d", (int) (-UINTVAL (x) & 31));
       return;
     case 0:
       break;

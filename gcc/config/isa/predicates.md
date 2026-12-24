@@ -22,6 +22,10 @@
        (and (match_code "const_int,const_double")
 	    (match_test "ISA_ZERO >= 0 && op == CONST0_RTX (mode)"))))
 
+(define_predicate "isa_zero_operand"
+  (and (match_code "const_int")
+       (match_test "op == const0_rtx")))
+
 (define_predicate "isa_symbolic_operand"
   (and (match_code "symbol_ref,label_ref,const")
        (match_test "isa_symbolic_p (op)")))
