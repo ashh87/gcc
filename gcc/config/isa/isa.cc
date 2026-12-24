@@ -1844,7 +1844,11 @@ isa_keeps_flags_p (void)
     return false;
   if (!crtl->is_leaf)
     return true;
-  for (rtx_insn *insn = get_insns (); insn; insn = NEXT_INSN (insn))
+  /* Not those of the start or the end, if it is just being made.  */
+  push_topmost_sequence ();
+  rtx_insn *first = get_insns ();
+  pop_topmost_sequence ();
+  for (rtx_insn *insn = first; insn; insn = NEXT_INSN (insn))
     if (NONDEBUG_INSN_P (insn)
 	&& (extract_asm_operands (PATTERN (insn))
 	    || GET_CODE (PATTERN (insn)) == ASM_INPUT
@@ -2052,6 +2056,12 @@ isa_first_step (const isa_frame &f)
 void
 isa_expand_prologue (void)
 {
+  /* The address of a handler goes into a register that may have no place for
+     its lowest bits: with short instructions a function could start between
+     whole ones.  */
+  if ((isa_handler_p () || isa_naked_p ())
+      && DECL_ALIGN (current_function_decl) < 32)
+    SET_DECL_ALIGN (current_function_decl, 32);
   if (isa_naked_p ())
     return;
   isa_frame f = isa_compute_frame ();

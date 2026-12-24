@@ -112,6 +112,21 @@
 }
   [(set_attr "type" "alu,alu,alu,alu,load,store")])
 
+;; A number of several instructions, in one piece while instructions are combined:
+;; most masks are then a part of what uses them.
+(define_insn_and_split "*long_number"
+  [(set (match_operand:DI 0 "register_operand" "=r")
+	(match_operand:DI 1 "const_int_operand" "n"))]
+  "ISA_WIDE && !isa_move_operand (operands[1], DImode)"
+  "#"
+  "&& 1"
+  [(const_int 0)]
+{
+  isa_expand_move (DImode, operands[0], operands[1]);
+  DONE;
+}
+  [(set_attr "type" "two")])
+
 ;; Floating-point numbers that have registers of their own.
 
 (define_insn "*mov<mode>_number"
