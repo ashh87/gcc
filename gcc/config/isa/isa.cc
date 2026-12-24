@@ -1180,6 +1180,18 @@ isa_rtx_costs (rtx x, machine_mode mode, int outer_code, int, int *total,
     case CONST:
       *total = COSTS_N_INSNS (2);
       return true;
+    case LSHIFTRT:
+      /* The upper half of a product is one instruction.  */
+      if (GET_CODE (XEXP (x, 0)) == MULT
+	  && GET_MODE_SIZE (mode) == 2 * UNITS_PER_WORD
+	  && CONST_INT_P (XEXP (x, 1))
+	  && INTVAL (XEXP (x, 1)) == BITS_PER_WORD
+	  && optab_handler (smul_highpart_optab, word_mode) != CODE_FOR_nothing)
+	{
+	  *total = COSTS_N_INSNS (speed ? isa_tune->multiply : 1);
+	  return true;
+	}
+      return false;
     case MULT:
       if (optab_handler (smul_optab, word_mode) == CODE_FOR_nothing)
 	*total = COSTS_N_INSNS (speed ? 30 : 4);
