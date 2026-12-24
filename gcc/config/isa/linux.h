@@ -39,7 +39,7 @@
 /* What programs use of shared objects they find in the global offset table, which
    only code for any address does: so they are such programs, unless they are
    static (--enable-default-pie).  */
-#define LINK_SPEC "-m elf32isa_linux %{shared} \
+#define LINK_SPEC "-m elf" ISA_LINUX_BITS "isa_linux %{shared} \
   %{!shared: \
     %{!static: \
       %{!static-pie: \

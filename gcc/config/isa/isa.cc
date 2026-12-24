@@ -611,11 +611,11 @@ isa_expand_move (machine_mode mode, rtx to, rtx from)
     {
       /* To a function: with ones above it.  */
       rtx bits = gen_lowpart (HImode, force_reg (HFmode, from));
-      bits = expand_binop (SImode, ior_optab,
-			   convert_to_mode (SImode, bits, true),
-			   gen_int_mode (-65536, SImode), NULL_RTX, true,
+      bits = expand_binop (word_mode, ior_optab,
+			   convert_to_mode (word_mode, bits, true),
+			   gen_int_mode (-65536, word_mode), NULL_RTX, true,
 			   OPTAB_DIRECT);
-      emit_insn (gen_isa_box (to, bits));
+      emit_insn (gen_isa_box (to, gen_lowpart (SImode, bits)));
       return;
     }
 
@@ -2293,6 +2293,9 @@ isa_print_operand (FILE *file, rtx x, int code)
       return;
     case 'R':
       fprintf (file, "%d", (int) (-UINTVAL (x) & (BITS_PER_WORD - 1)));
+      return;
+    case 'W':
+      fprintf (file, "%d", (int) (-UINTVAL (x) & 31));
       return;
     case 0:
       break;
