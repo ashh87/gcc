@@ -262,6 +262,18 @@ typedef struct
    : ((GLOBAL) ? DW_EH_PE_indirect : 0) | DW_EH_PE_pcrel | DW_EH_PE_sdata4)
 #define MOVE_MAX UNITS_PER_WORD
 #define SLOW_BYTE_ACCESS 1
+/* Several numbers of BITS in a register, and comparisons of them.  */
+#define ISA_VECTOR_MODE_P(MODE)						\
+  (GET_MODE_CLASS (MODE) == MODE_VECTOR_INT				\
+   && GET_MODE_SIZE (MODE) == UNITS_PER_WORD				\
+   && (GET_MODE_UNIT_BITSIZE (MODE) == 8 ? ISA_PACKED_8			\
+       : GET_MODE_UNIT_BITSIZE (MODE) == 16 ? ISA_PACKED_16		\
+       : GET_MODE_UNIT_BITSIZE (MODE) == 32				\
+	 && (ISA_WIDE ? ISA_PACKED_32 : ISA_PACKED_SUM)))
+#define ISA_COMPARES_MODE_P(MODE)					\
+  (GET_MODE_UNIT_BITSIZE (MODE) == 8 ? ISA_PACKED_COMPARES_8		\
+   : GET_MODE_UNIT_BITSIZE (MODE) == 16 ? ISA_PACKED_COMPARES_16	\
+   : ISA_WIDE && ISA_PACKED_COMPARES_32)
 /* Loads and stores that then change their address, of some size.  */
 #define ISA_MOVES (ISA_MOVES_8 || ISA_MOVES_16 || ISA_MOVES_32 || ISA_MOVES_64)
 #define HAVE_POST_INCREMENT ISA_MOVES

@@ -392,6 +392,8 @@ isa_legitimate_constant_p (machine_mode mode, rtx x)
     {
     case CONST_INT:
       return true;
+    case CONST_VECTOR:
+      return x == CONST0_RTX (mode);
     case CONST_DOUBLE:
       return (mode == SFmode || mode == HFmode || (ISA_WIDE && mode == DFmode)
 	      || x == CONST0_RTX (mode));
@@ -440,6 +442,8 @@ isa_moves_p (const_rtx address)
 static bool
 isa_moving_mode_p (machine_mode mode)
 {
+  if (ISA_VECTOR_MODE_P (mode))
+    mode = word_mode;
   switch (mode)
     {
     case E_QImode:
@@ -695,6 +699,17 @@ isa_expand_move (machine_mode mode, rtx to, rtx from)
   if (!register_operand (to, mode) && !reg_or_0_operand (from, mode))
     from = force_reg (mode, from);
 
+  if (GET_CODE (from) == CONST_VECTOR && !reg_or_0_operand (from, mode))
+    {
+      from = simplify_gen_subreg (word_mode, from, mode, 0);
+      gcc_assert (from && CONST_INT_P (from));
+      if (can_create_pseudo_p ())
+	emit_move_insn (to, gen_lowpart (mode, force_reg (word_mode, from)));
+      else
+	isa_expand_move (word_mode, gen_lowpart (word_mode, to), from);
+      return;
+    }
+
   if (mode != SImode && mode != word_mode && CONSTANT_P (from)
       && !isa_move_operand (from, mode))
     {
@@ -740,6 +755,163 @@ isa_expand_move (machine_mode mode, rtx to, rtx from)
 	    ? isa_load_symbol (from, to)
 	    : isa_split_symbol (from, to));
   emit_insn (gen_rtx_SET (to, from));
+}
+
+/* Several numbers in a register.
+
+   TO is CODE of all bits of X and Y, with vectors as numbers of a register.  */
+
+void
+isa_expand_whole (rtx_code code, rtx to, rtx x, rtx y)
+{
+  auto whole = [] (rtx x)
+    {
+      return (CONST_INT_P (x) ? x
+	      : gen_lowpart (word_mode, force_reg (GET_MODE (x), x)));
+    };
+  rtx r = expand_simple_binop (word_mode, code, whole (x), whole (y), NULL_RTX,
+			       1, OPTAB_DIRECT);
+  emit_move_insn (to, gen_lowpart (GET_MODE (to), r));
+}
+
+/* X, of a part of a register, in one with zeros above it.  */
+
+static rtx
+isa_alone (machine_mode mode, rtx x)
+{
+  return convert_to_mode (word_mode, force_reg (mode, x), true);
+}
+
+/* All numbers in the vector TO are X.  */
+
+void
+isa_expand_same (rtx to, rtx x)
+{
+  machine_mode mode = GET_MODE (to), inner = GET_MODE_INNER (mode);
+  if (CONSTANT_P (x))
+    {
+      emit_move_insn (to, gen_const_vec_duplicate (mode, x));
+      return;
+    }
+  rtx all = isa_alone (inner, x);
+  for (int bits = GET_MODE_BITSIZE (inner); bits < BITS_PER_WORD; bits *= 2)
+    {
+      rtx up = expand_simple_binop (word_mode, ASHIFT, all, GEN_INT (bits),
+				    NULL_RTX, 1, OPTAB_DIRECT);
+      all = expand_simple_binop (word_mode, IOR, all, up, NULL_RTX, 1,
+				 OPTAB_DIRECT);
+    }
+  emit_move_insn (to, gen_lowpart (mode, all));
+}
+
+/* TO has the numbers of the PARALLEL X.  */
+
+void
+isa_expand_vector (rtx to, rtx x)
+{
+  machine_mode mode = GET_MODE (to), inner = GET_MODE_INNER (mode);
+  int count = XVECLEN (x, 0), bits = GET_MODE_BITSIZE (inner);
+  bool constant = true, same = true;
+  for (int i = 0; i < count; i++)
+    {
+      constant &= CONST_INT_P (XVECEXP (x, 0, i));
+      same &= rtx_equal_p (XVECEXP (x, 0, i), XVECEXP (x, 0, 0));
+    }
+  if (constant)
+    {
+      emit_move_insn (to, gen_rtx_CONST_VECTOR (mode, XVEC (x, 0)));
+      return;
+    }
+  if (same)
+    {
+      isa_expand_same (to, XVECEXP (x, 0, 0));
+      return;
+    }
+  rtx all = isa_alone (inner, XVECEXP (x, 0, count - 1));
+  for (int i = count - 2; i >= 0; i--)
+    {
+      all = expand_simple_binop (word_mode, ASHIFT, all, GEN_INT (bits),
+				 NULL_RTX, 1, OPTAB_DIRECT);
+      all = expand_simple_binop (word_mode, IOR, all,
+				 isa_alone (inner, XVECEXP (x, 0, i)), NULL_RTX,
+				 1, OPTAB_DIRECT);
+    }
+  emit_move_insn (to, gen_lowpart (mode, all));
+}
+
+/* TO has ones where CODE holds for the numbers of X and Y, else zeros.  There
+   are instructions for =, and for < with signs and without.  */
+
+void
+isa_expand_mask (rtx to, rtx_code code, rtx x, rtx y)
+{
+  bool is_not = false;
+  switch (code)
+    {
+    case NE:
+    case GE:
+    case GEU:
+    case LE:
+    case LEU:
+      is_not = true;
+      code = reverse_condition (code);
+      break;
+    default:
+      break;
+    }
+  if (code == GT || code == GTU)
+    {
+      std::swap (x, y);
+      code = swap_condition (code);
+    }
+  gcc_assert (code == EQ || code == LT || code == LTU);
+  machine_mode mode = GET_MODE (to);
+  rtx mask = is_not ? gen_reg_rtx (mode) : to;
+  emit_insn (gen_rtx_SET (mask, gen_rtx_fmt_ee (code, mode, x, y)));
+  if (is_not)
+    isa_expand_whole (XOR, to, mask, constm1_rtx);
+}
+
+/* OPERANDS[0] has the numbers of OPERANDS[1] where the mask OPERANDS[3] has
+   ones, and else those of OPERANDS[2].  */
+
+void
+isa_expand_masked (rtx *operands)
+{
+  machine_mode mode = GET_MODE (operands[0]);
+  rtx zero = CONST0_RTX (mode), ones = CONSTM1_RTX (mode), yes = operands[1],
+      no = operands[2], mask = operands[3];
+  if (yes == ones && no == zero)
+    emit_move_insn (operands[0], mask);
+  else if (no == zero)
+    isa_expand_whole (AND, operands[0], yes, mask);
+  else if (yes == ones)
+    isa_expand_whole (IOR, operands[0], no, mask);
+  else
+    {
+      rtx both = gen_reg_rtx (mode);
+      no = force_reg (mode, no);
+      isa_expand_whole (XOR, both, yes, no);
+      isa_expand_whole (AND, both, both, mask);
+      isa_expand_whole (XOR, operands[0], both, no);
+    }
+}
+
+static bool
+isa_vector_mode_supported_p (machine_mode mode)
+{
+  return ISA_VECTOR_MODE_P (mode);
+}
+
+/* What loops are made to compute several of at once.  */
+
+static machine_mode
+isa_preferred_simd_mode (scalar_mode mode)
+{
+  machine_mode vector;
+  return (mode_for_vector (mode, UNITS_PER_WORD / GET_MODE_SIZE (mode))
+	  .exists (&vector) && ISA_VECTOR_MODE_P (vector)
+	  ? vector : word_mode);
 }
 
 /* TO, of two registers, is LOW and HIGH.  */
@@ -2813,6 +2985,10 @@ isa_c_mode_for_floating_type (enum tree_index ti)
 #define TARGET_PRINT_OPERAND isa_print_operand
 #undef TARGET_PRINT_OPERAND_ADDRESS
 #define TARGET_PRINT_OPERAND_ADDRESS isa_print_operand_address
+#undef TARGET_VECTOR_MODE_SUPPORTED_P
+#define TARGET_VECTOR_MODE_SUPPORTED_P isa_vector_mode_supported_p
+#undef TARGET_VECTORIZE_PREFERRED_SIMD_MODE
+#define TARGET_VECTORIZE_PREFERRED_SIMD_MODE isa_preferred_simd_mode
 #undef TARGET_MODES_TIEABLE_P
 #define TARGET_MODES_TIEABLE_P isa_modes_tieable_p
 #undef TARGET_HARD_REGNO_MODE_OK

@@ -19,7 +19,7 @@
 
 (define_predicate "reg_or_0_operand"
   (ior (match_operand 0 "register_operand")
-       (and (match_code "const_int,const_double")
+       (and (match_code "const_int,const_double,const_vector")
 	    (match_test "ISA_ZERO >= 0 && op == CONST0_RTX (mode)"))))
 
 (define_predicate "isa_zero_operand"

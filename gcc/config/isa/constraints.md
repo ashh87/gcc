@@ -46,7 +46,7 @@
 
 (define_constraint "Z"
   "Zero, for which there is a register."
-  (and (match_code "const_int,const_double")
+  (and (match_code "const_int,const_double,const_vector")
        (match_test "ISA_ZERO >= 0 && op == CONST0_RTX (mode)")))
 
 (define_memory_constraint "A"

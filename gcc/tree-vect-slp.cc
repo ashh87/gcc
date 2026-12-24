@@ -8440,9 +8440,14 @@ vect_make_slp_decision (loop_vec_info loop_vinfo)
 
       /* If all instances ended up with vector(1) T roots make sure to
 	 not vectorize.  RVV for example relies on loop vectorization
-	 when some instances are essentially kept scalar.  See PR121048.  */
+	 when some instances are essentially kept scalar.  See PR121048.
+	 A sum of the products of several numbers is not: with registers of
+	 32 bits it is a vector of one.  */
       if (SLP_TREE_VECTYPE (root)
-	  && known_gt (TYPE_VECTOR_SUBPARTS (SLP_TREE_VECTYPE (root)), 1U))
+	  && (known_gt (TYPE_VECTOR_SUBPARTS (SLP_TREE_VECTYPE (root)), 1U)
+	      || (SLP_TREE_REPRESENTATIVE (root)
+		  && lane_reducing_stmt_p (SLP_TREE_REPRESENTATIVE (root)->stmt)
+		  && known_gt (root->max_nunits, 1U))))
 	decided_to_slp++;
     }
 

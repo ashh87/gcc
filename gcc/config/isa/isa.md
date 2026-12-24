@@ -61,9 +61,28 @@
 (define_mode_iterator GPR [SI (DI "ISA_WIDE")])
 (define_mode_iterator WHOLE [QI HI SI (DI "ISA_WIDE")])
 (define_mode_iterator MOVE [QI HI SI (DI "ISA_WIDE") HF SF
-			    (DF "ISA_WIDE || ISA_OWN_MODE_P (DFmode)")])
+			    (DF "ISA_WIDE || ISA_OWN_MODE_P (DFmode)")
+			    (V4QI "ISA_PACKED_8 && !ISA_WIDE")
+			    (V2HI "ISA_PACKED_16 && !ISA_WIDE")
+			    (V8QI "ISA_PACKED_8 && ISA_WIDE")
+			    (V4HI "ISA_PACKED_16 && ISA_WIDE")
+			    (V2SI "ISA_PACKED_32 && ISA_WIDE")
+			    (V1SI "ISA_PACKED_SUM")])
 (define_mode_attr bits [(QI "8") (HI "16") (SI "32") (DI "64")
-			(HF "16") (SF "32") (DF "64")])
+			(HF "16") (SF "32") (DF "64")
+			(V4QI "32") (V2HI "32") (V1SI "32")
+			(V8QI "64") (V4HI "64") (V2SI "64")])
+;; Several numbers in a register.
+(define_mode_iterator VEC [(V4QI "ISA_PACKED_8 && !ISA_WIDE")
+			   (V2HI "ISA_PACKED_16 && !ISA_WIDE")
+			   (V8QI "ISA_PACKED_8 && ISA_WIDE")
+			   (V4HI "ISA_PACKED_16 && ISA_WIDE")
+			   (V2SI "ISA_PACKED_32 && ISA_WIDE")
+			   (V1SI "ISA_PACKED_SUM")])
+(define_mode_attr element [(V4QI "QI") (V2HI "HI")
+			   (V8QI "QI") (V4HI "HI") (V2SI "SI") (V1SI "SI")])
+(define_mode_attr of [(V4QI "qi") (V2HI "hi") (V8QI "qi") (V4HI "hi")
+		      (V2SI "si") (V1SI "si")])
 ;; Floating-point numbers, and those of which the bits fit an integer.
 (define_mode_iterator NUMBER [HF SF DF])
 (define_mode_iterator SMALL [HF SF (DF "ISA_WIDE")])
@@ -458,6 +477,132 @@
 		     ISA_TEXT_LOAD_U32_MOVES);
 }
   [(set_attr "type" "load")])
+
+;; Several numbers in a register: what there is besides the instructions, which are
+;; in isa-insns.md.
+
+(define_code_iterator any_logic [and ior xor])
+(define_code_attr logic [(and "and") (ior "ior") (xor "xor")])
+
+(define_expand "<logic><mode>3"
+  [(set (match_operand:VEC 0 "register_operand")
+	(any_logic:VEC (match_operand:VEC 1 "register_operand")
+		       (match_operand:VEC 2 "register_operand")))]
+  ""
+{
+  isa_expand_whole (<CODE>, operands[0], operands[1], operands[2]);
+  DONE;
+})
+
+(define_expand "one_cmpl<mode>2"
+  [(set (match_operand:VEC 0 "register_operand")
+	(not:VEC (match_operand:VEC 1 "register_operand")))]
+  ""
+{
+  isa_expand_whole (XOR, operands[0], operands[1], constm1_rtx);
+  DONE;
+})
+
+(define_expand "neg<mode>2"
+  [(set (match_operand:VEC 0 "register_operand")
+	(minus:VEC (match_dup 2) (match_operand:VEC 1 "register_operand")))]
+  ""
+{
+  operands[2] = CONST0_RTX (<MODE>mode);
+  if (!reg_or_0_operand (operands[2], <MODE>mode))
+    operands[2] = force_reg (<MODE>mode, operands[2]);
+})
+
+;; The vectoriser makes sums of products in this mode.
+(define_expand "addv1si3"
+  [(set (match_operand:V1SI 0 "register_operand")
+	(plus:V1SI (match_operand:V1SI 1 "register_operand")
+		   (match_operand:V1SI 2 "register_operand")))]
+  "ISA_PACKED_SUM"
+{
+  isa_expand_whole (PLUS, operands[0], operands[1], operands[2]);
+  DONE;
+})
+
+;; Towards the first number.
+(define_expand "vec_shr_<mode>"
+  [(match_operand:VEC 0 "register_operand")
+   (match_operand:VEC 1 "register_operand")
+   (match_operand:SI 2 "const_int_operand")]
+  ""
+{
+  isa_expand_whole (LSHIFTRT, operands[0], operands[1], operands[2]);
+  DONE;
+})
+
+(define_expand "vec_init<mode><of>"
+  [(match_operand:VEC 0 "register_operand")
+   (match_operand 1 "")]
+  ""
+{
+  isa_expand_vector (operands[0], operands[1]);
+  DONE;
+})
+
+(define_expand "vec_duplicate<mode>"
+  [(match_operand:VEC 0 "register_operand")
+   (match_operand:<element> 1 "general_operand")]
+  ""
+{
+  isa_expand_same (operands[0], operands[1]);
+  DONE;
+})
+
+(define_expand "vec_extract<mode><of>"
+  [(match_operand:<element> 0 "register_operand")
+   (match_operand:VEC 1 "register_operand")
+   (match_operand:SI 2 "const_int_operand")]
+  ""
+{
+  rtx whole = gen_lowpart (word_mode, operands[1]);
+  int by = INTVAL (operands[2]) * GET_MODE_BITSIZE (<element>mode);
+  if (by)
+    whole = expand_simple_binop (word_mode, LSHIFTRT, whole, GEN_INT (by),
+				 NULL_RTX, 1, OPTAB_DIRECT);
+  emit_move_insn (operands[0], gen_lowpart (<element>mode, whole));
+  DONE;
+})
+
+(define_expand "vec_cmp<mode><mode>"
+  [(set (match_operand:VEC 0 "register_operand")
+	(match_operator:VEC 1 "comparison_operator"
+	  [(match_operand:VEC 2 "register_operand")
+	   (match_operand:VEC 3 "register_operand")]))]
+  "ISA_COMPARES_MODE_P (<MODE>mode)"
+{
+  isa_expand_mask (operands[0], GET_CODE (operands[1]), operands[2],
+		   operands[3]);
+  DONE;
+})
+
+(define_expand "vec_cmpu<mode><mode>"
+  [(set (match_operand:VEC 0 "register_operand")
+	(match_operator:VEC 1 "comparison_operator"
+	  [(match_operand:VEC 2 "register_operand")
+	   (match_operand:VEC 3 "register_operand")]))]
+  "ISA_COMPARES_MODE_P (<MODE>mode)"
+{
+  isa_expand_mask (operands[0], GET_CODE (operands[1]), operands[2],
+		   operands[3]);
+  DONE;
+})
+
+;; The numbers of the first where the mask has ones, else those of the second.
+(define_expand "vcond_mask_<mode><mode>"
+  [(match_operand:VEC 0 "register_operand")
+   (match_operand:VEC 1 "general_operand")
+   (match_operand:VEC 2 "general_operand")
+   (match_operand:VEC 3 "register_operand")]
+  ""
+{
+  isa_expand_masked (operands);
+  DONE;
+})
 
 ;; Comparisons and branches, of whole registers: what is shorter has its sign
 ;; above, which is as good for a comparison without signs.
