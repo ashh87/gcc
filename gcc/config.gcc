@@ -1897,7 +1897,7 @@ isa-*-elf | isa-*-linux*)
 		tmake_file="${tmake_file} isa/t-isa isa/t-linux"
 		;;
 	*)
-		tm_file="elfos.h newlib-stdint.h ${tm_file}"
+		tm_file="elfos.h newlib-stdint.h ${tm_file} isa/elf.h"
 		tmake_file="${tmake_file} isa/t-isa"
 		;;
 	esac

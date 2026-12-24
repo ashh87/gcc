@@ -70,9 +70,14 @@
 #undef ASM_SPEC
 #define ASM_SPEC "%{mfloat-abi=*:-mfloat-abi=%*}"
 
-/* Of no C library in particular: `--specs' of one says more.  */
+/* Of no C library in particular: `--specs' of one says more.  With
+   --sysroot it is the one there, before that of the tools' directory.  */
 #undef STARTFILE_SPEC
-#define STARTFILE_SPEC "crt0%O%s crtbegin%O%s"
+#define STARTFILE_SPEC \
+  "%{-sysroot=*:%:if-exists-else(%R/lib/%M/crt0%O crt0%O%s); :crt0%O%s} \
+   crtbegin%O%s"
+#undef LINK_SPEC
+#define LINK_SPEC "%{-sysroot=*:-L%*/lib/%M -L%*/lib}"
 #undef ENDFILE_SPEC
 #define ENDFILE_SPEC "crtend%O%s"
 
