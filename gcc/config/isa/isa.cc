@@ -372,11 +372,24 @@ isa_legitimize_tls (rtx x)
   if (flag_pic && SYMBOL_REF_TLS_MODEL (x) != TLS_MODEL_LOCAL_EXEC)
     {
       rtx offset = gen_reg_rtx (Pmode);
-      if (!ISA_HAVE_THREAD_OFFSET)
-	sorry ("thread-local variables in position-independent code");
-      emit_insn (gen_isa_thread_offset (offset, x));
       base = gen_reg_rtx (Pmode);
-      emit_insn (gen_addsi3 (base, offset, isa_thread_pointer ()));
+      if (ISA_HAVE_THREAD_PLACE
+	  && SYMBOL_REF_TLS_MODEL (x) != TLS_MODEL_INITIAL_EXEC)
+	{
+	  start_sequence ();
+	  emit_insn (gen_isa_thread_place (offset, x));
+	  rtx value
+	    = emit_library_call_value (init_one_libfunc ("__tls_get_addr"),
+				       NULL_RTX, LCT_CONST, Pmode, offset, Pmode);
+	  emit_libcall_block (end_sequence (), base, value, x);
+	}
+      else
+	{
+	  if (!ISA_HAVE_THREAD_OFFSET)
+	    sorry ("thread-local variables in position-independent code");
+	  emit_insn (gen_isa_thread_offset (offset, x));
+	  emit_insn (gen_addsi3 (base, offset, isa_thread_pointer ()));
+	}
       if (!satisfies_constraint_Q (GEN_INT (more)))
 	return gen_rtx_PLUS (Pmode, base,
 			     force_reg (Pmode, gen_int_mode (more, Pmode)));

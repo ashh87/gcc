@@ -27,7 +27,7 @@
 ;; Of a thread-local variable: how far it is from the thread pointer.
 (define_c_enum "unspec" [UNSPEC_THREAD_OFFSET UNSPEC_BOX
 			 UNSPEC_LOCAL_ADDRESS UNSPEC_GLOBAL_ADDRESS
-			 UNSPEC_LOAD_THREAD_OFFSET])
+			 UNSPEC_LOAD_THREAD_OFFSET UNSPEC_THREAD_PLACE])
 
 (include "predicates.md")
 (include "constraints.md")
@@ -423,8 +423,9 @@
   [(set_attr "type" "branch")])
 
 ;; Addresses for code that runs at any address: of a symbol in the same file, of
-;; one that may be elsewhere, and how far a thread-local variable is from the
-;; thread pointer.  The last two are in the global offset table.
+;; one that may be elsewhere, how far a thread-local variable is from the
+;; thread pointer, and what __tls_get_addr takes for one.  The last three are in the
+;; global offset table.
 (define_insn "isa_local_address"
   [(set (match_operand:SI 0 "register_operand" "=r")
 	(unspec:SI [(match_operand:SI 1 "" "")] UNSPEC_LOCAL_ADDRESS))]
@@ -448,6 +449,14 @@
 { return ISA_TEXT_THREAD_OFFSET; }
   [(set_attr "type" "load")
    (set (attr "length") (const_int LENGTH_THREAD_OFFSET))])
+
+(define_insn "isa_thread_place"
+  [(set (match_operand:SI 0 "register_operand" "=r")
+	(unspec:SI [(match_operand:SI 1 "" "")] UNSPEC_THREAD_PLACE))]
+  "ISA_HAVE_THREAD_PLACE"
+{ return ISA_TEXT_THREAD_PLACE; }
+  [(set_attr "type" "two")
+   (set (attr "length") (const_int LENGTH_THREAD_PLACE))])
 
 ;; Calls.
 
