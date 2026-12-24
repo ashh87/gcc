@@ -57,7 +57,7 @@
 ;; X, in isa-insns.md, is the mode of a register and an address.  With registers of
 ;; 64 bits there are operations of 32 too, whose results have the sign above.
 (define_mode_iterator GPR [SI (DI "ISA_WIDE")])
-(define_mode_iterator WHOLE [QI HI SI])
+(define_mode_iterator WHOLE [QI HI SI (DI "ISA_WIDE")])
 (define_mode_iterator MOVE [QI HI SI (DI "ISA_WIDE") HF SF
 			    (DF "ISA_WIDE || ISA_OWN_MODE_P (DFmode)")])
 (define_mode_attr bits [(QI "8") (HI "16") (SI "32") (DI "64")
@@ -761,7 +761,7 @@
   [(set (match_operand:SI 0 "register_operand" "=&r")
 	(match_operand:SI 1 "memory_operand" "+A"))
    (set (match_dup 1)
-	(unspec_volatile:SI [(match_operand:SI 2 "reg_or_0_operand" "rZ")
+	(unspec_volatile:SI [(match_operand:X 2 "reg_or_0_operand" "rZ")
 			     (match_operand:SI 3 "reg_or_0_operand" "rZ")]
 			    UNSPECV_SWAP_IF))
    (clobber (match_scratch:SI 4 "=&r"))]
@@ -769,14 +769,27 @@
 { return ISA_TEXT_SWAP_IF; }
   [(set_attr "type" "atomic") (set (attr "length") (const_int LENGTH_SWAP_IF))])
 
-;; Of the bits in 4 only, where 2 and 3 are already; 5 is the others.
+(define_insn "isa_swap_if_word"
+  [(set (match_operand:DI 0 "register_operand" "=&r")
+	(match_operand:DI 1 "memory_operand" "+A"))
+   (set (match_dup 1)
+	(unspec_volatile:DI [(match_operand:DI 2 "reg_or_0_operand" "rZ")
+			     (match_operand:DI 3 "reg_or_0_operand" "rZ")]
+			    UNSPECV_SWAP_IF))
+   (clobber (match_scratch:DI 4 "=&r"))]
+  "ISA_HAVE_RESERVED && ISA_WIDE"
+{ return ISA_TEXT_SWAP_IF_WORD; }
+  [(set_attr "type" "atomic") (set (attr "length") (const_int LENGTH_SWAP_IF))])
+
+;; Of the bits in 4 only, where 2 and 3 are already; 5 is the others.  Here and
+;; above, what is compared has the sign above, as what was loaded has.
 (define_insn "isa_swap_if_part"
   [(set (match_operand:SI 0 "register_operand" "=&r")
 	(match_operand:SI 1 "memory_operand" "+A"))
    (set (match_dup 1)
-	(unspec_volatile:SI [(match_operand:SI 2 "reg_or_0_operand" "rZ")
+	(unspec_volatile:SI [(match_operand:X 2 "reg_or_0_operand" "rZ")
 			     (match_operand:SI 3 "reg_or_0_operand" "rZ")
-			     (match_operand:SI 4 "register_operand" "r")
+			     (match_operand:X 4 "register_operand" "r")
 			     (match_operand:SI 5 "register_operand" "r")]
 			    UNSPECV_SWAP_IF))
    (clobber (match_scratch:SI 6 "=&r"))]

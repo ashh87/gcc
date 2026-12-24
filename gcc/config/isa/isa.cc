@@ -2322,10 +2322,23 @@ isa_expand_compare_and_swap (rtx *operands)
   machine_mode mode = GET_MODE (memory);
   rtx old = gen_reg_rtx (SImode), expected, equal;
 
+#if ISA_WIDE
+  if (mode == DImode)
+    {
+      old = gen_reg_rtx (DImode);
+      expected = force_reg (DImode, operands[3]);
+      emit_insn (gen_isa_swap_if_word (old, memory, expected,
+				       force_reg (DImode, operands[4])));
+      emit_move_insn (operands[1], old);
+      equal = old;
+    }
+  else
+#endif
   if (mode == SImode)
     {
       expected = force_reg (SImode, operands[3]);
-      emit_insn (gen_isa_swap_if (old, memory, expected,
+      emit_insn (gen_isa_swap_if (old, memory,
+				  force_reg (word_mode, isa_whole (expected)),
 				  force_reg (SImode, operands[4])));
       emit_move_insn (operands[1], old);
       equal = old;
@@ -2335,10 +2348,14 @@ isa_expand_compare_and_swap (rtx *operands)
       auto two = [] (rtx_code code, rtx a, rtx b)
       {
 	return expand_simple_binop (SImode, code, a, b, NULL_RTX, 1,
-				    OPTAB_DIRECT);
+				    OPTAB_WIDEN);
       };
       rtx address = force_reg (Pmode, XEXP (memory, 0));
-      rtx word = gen_rtx_MEM (SImode, two (AND, address, GEN_INT (-4)));
+      rtx word
+	= gen_rtx_MEM (SImode, expand_simple_binop (Pmode, AND, address,
+						    GEN_INT (-4), NULL_RTX, 1,
+						    OPTAB_DIRECT));
+      address = gen_lowpart (SImode, address);
       rtx shift = two (ASHIFT, two (AND, address, GEN_INT (3)), GEN_INT (3));
       rtx ones = force_reg (SImode, GEN_INT (GET_MODE_MASK (mode)));
       rtx mask = two (ASHIFT, ones, shift);
@@ -2351,16 +2368,19 @@ isa_expand_compare_and_swap (rtx *operands)
       MEM_VOLATILE_P (word) = 1;
       set_mem_alias_set (word, ALIAS_SET_MEMORY_BARRIER);
       expected = place (operands[3]);
-      emit_insn (gen_isa_swap_if_part (old, word, expected,
-				       place (operands[4]), mask,
+      emit_insn (gen_isa_swap_if_part (old, word,
+				       force_reg (word_mode,
+						  isa_whole (expected)),
+				       place (operands[4]),
+				       force_reg (word_mode, isa_whole (mask)),
 				       expand_simple_unop (SImode, NOT, mask,
 							   NULL_RTX, 1)));
       emit_move_insn (operands[1],
 		      gen_lowpart (mode, two (LSHIFTRT, old, shift)));
       equal = two (AND, old, mask);
     }
-  rtx same = emit_store_flag_force (operands[0], EQ, equal, expected, SImode,
-				    1, 1);
+  rtx same = emit_store_flag_force (operands[0], EQ, equal, expected,
+				    GET_MODE (equal), 1, 1);
   if (same != operands[0])
     emit_move_insn (operands[0], same);
 }
