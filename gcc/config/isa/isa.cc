@@ -425,7 +425,69 @@ isa_base_register_p (const_rtx x, bool strict_p)
   return HARD_REGISTER_P (x) || !strict_p || REGNO_OK_FOR_BASE_P (REGNO (x));
 }
 
-/* A register, one with a number, or one with the lower part of a symbol.  */
+/* An address that the access changes afterwards.  */
+
+static bool
+isa_moves_p (const_rtx address)
+{
+  return (GET_CODE (address) == POST_INC || GET_CODE (address) == POST_DEC
+	  || (GET_CODE (address) == POST_MODIFY
+	      && GET_CODE (XEXP (address, 1)) == PLUS));
+}
+
+/* Do all loads and stores of MODE have a form that does that?  */
+
+static bool
+isa_moving_mode_p (machine_mode mode)
+{
+  switch (mode)
+    {
+    case E_QImode:
+      return ISA_MOVES_8;
+    case E_HImode:
+      return ISA_MOVES_16;
+    case E_SImode:
+      return ISA_MOVES_32;
+    case E_DImode:
+      return ISA_WIDE && ISA_MOVES_64;
+    default:
+      return false;
+    }
+}
+
+/* The register of an address of something of MODE, and what is added to it:
+   before the access, or if that changes the register, afterwards.  */
+
+static void
+isa_split_address (machine_mode mode, rtx address, rtx *base, rtx *offset)
+{
+  *base = address;
+  *offset = const0_rtx;
+  if (GET_CODE (address) == PLUS || GET_CODE (address) == LO_SUM)
+    {
+      *base = XEXP (address, 0);
+      *offset = XEXP (address, 1);
+    }
+  else if (isa_moves_p (address))
+    {
+      HOST_WIDE_INT size = GET_MODE_SIZE (mode);
+      *base = XEXP (address, 0);
+      *offset = (GET_CODE (address) == POST_MODIFY
+		 ? XEXP (XEXP (address, 1), 1)
+		 : GEN_INT (GET_CODE (address) == POST_INC ? size : -size));
+    }
+}
+
+/* How a load or store is written: PLAIN, or MOVING if it changes the address.  */
+
+const char *
+isa_access (rtx memory, const char *plain, const char *moving)
+{
+  return isa_moves_p (XEXP (memory, 0)) ? moving : plain;
+}
+
+/* A register, one with a number, or one with the lower part of a symbol; or a
+   register that the access moves.  */
 
 static bool
 isa_legitimate_address_p (machine_mode mode, rtx x, bool strict_p,
@@ -442,6 +504,15 @@ isa_legitimate_address_p (machine_mode mode, rtx x, bool strict_p,
 	      && CONST_INT_P (XEXP (x, 1))
 	      && INTVAL (XEXP (x, 1)) >= ISA_OFFSET_MIN
 	      && INTVAL (XEXP (x, 1)) + size - 1 <= ISA_OFFSET_MAX);
+    }
+  if (isa_moves_p (x))
+    {
+      rtx base, by;
+      isa_split_address (mode, x, &base, &by);
+      return (isa_moving_mode_p (mode)
+	      && isa_base_register_p (base, strict_p)
+	      && CONST_INT_P (by)
+	      && IN_RANGE (INTVAL (by), ISA_MOVES_MIN, ISA_MOVES_MAX));
     }
   /* The next word may have another upper part.  */
   return (GET_CODE (x) == LO_SUM
@@ -1010,11 +1081,16 @@ isa_time_of (rtx_insn *insn)
    what comes next.  */
 
 static int
-isa_sched_adjust_cost (rtx_insn *, int dep_type, rtx_insn *dep_insn, int cost,
-		       unsigned int)
+isa_sched_adjust_cost (rtx_insn *insn, int dep_type, rtx_insn *dep_insn,
+		       int cost, unsigned int)
 {
   if (dep_type != REG_DEP_TRUE || cost == 0)
     return cost;
+  /* The address that a load leaves is a sum, there at once.  */
+  rtx set = single_set (dep_insn);
+  if (set && REG_P (SET_DEST (set)) && find_reg_note (dep_insn, REG_INC, NULL)
+      && !reg_overlap_mentioned_p (SET_DEST (set), PATTERN (insn)))
+    return 1;
   isa_time time = isa_time_of (dep_insn);
   return MIN (time.latency - time.busy, LONGEST);
 }
@@ -1085,6 +1161,10 @@ isa_rtx_costs (rtx x, machine_mode mode, int outer_code, int, int *total,
       return true;
     case IF_THEN_ELSE:
       *total = COSTS_N_INSNS (1);
+      return true;
+    case POST_MODIFY:
+      /* A part of the access, as with POST_INC.  */
+      *total = 0;
       return true;
     case CONST_INT:
       if (outer_code == SET)
@@ -2165,20 +2245,6 @@ isa_can_use_return_p (void)
 
 /* Text.  */
 
-/* The base and the offset of ADDRESS.  */
-
-static void
-isa_split_address (rtx address, rtx *base, rtx *offset)
-{
-  *base = address;
-  *offset = const0_rtx;
-  if (GET_CODE (address) == PLUS || GET_CODE (address) == LO_SUM)
-    {
-      *base = XEXP (address, 0);
-      *offset = XEXP (address, 1);
-    }
-}
-
 /* The offset of a variable is its name; what is around that says the rest.  */
 
 static bool
@@ -2233,10 +2299,10 @@ isa_print_relocated (FILE *file, bool is_high, rtx x)
 }
 
 static void
-isa_print_offset (FILE *file, rtx address)
+isa_print_offset (FILE *file, machine_mode mode, rtx address)
 {
   rtx base, offset;
-  isa_split_address (address, &base, &offset);
+  isa_split_address (mode, address, &base, &offset);
   if (GET_CODE (address) == LO_SUM)
     isa_print_relocated (file, false, offset);
   else
@@ -2247,12 +2313,12 @@ static void
 isa_print_base (FILE *file, rtx address)
 {
   rtx base, offset;
-  isa_split_address (address, &base, &offset);
+  isa_split_address (VOIDmode, address, &base, &offset);
   fputs (reg_names[REGNO (base)], file);
 }
 
 static void
-isa_print_operand_address (FILE *file, machine_mode, rtx address)
+isa_print_operand_address (FILE *file, machine_mode mode, rtx address)
 {
   if (CONSTANT_P (address))
     {
@@ -2261,7 +2327,7 @@ isa_print_operand_address (FILE *file, machine_mode, rtx address)
     }
   for (const char *c = ISA_ADDRESS; *c; c++)
     if (*c == 'O')
-      isa_print_offset (file, address);
+      isa_print_offset (file, mode, address);
     else if (*c == 'A')
       isa_print_base (file, address);
     else
@@ -2295,7 +2361,7 @@ isa_print_operand (FILE *file, rtx x, int code)
       if (!MEM_P (x))
 	output_operand_lossage ("%%%c needs an operand in memory", code);
       else if (code == 'O')
-	isa_print_offset (file, XEXP (x, 0));
+	isa_print_offset (file, GET_MODE (x), XEXP (x, 0));
       else
 	isa_print_base (file, XEXP (x, 0));
       return;

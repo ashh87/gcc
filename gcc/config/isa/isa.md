@@ -107,9 +107,11 @@
     case 3:
       return ISA_TEXT_UPPER;
     case 4:
-      return ISA_LOAD_TEXT_<bits>;
+      return isa_access (operands[1], ISA_LOAD_TEXT_<bits>,
+			 ISA_LOAD_MOVES_<bits>);
     default:
-      return ISA_TEXT_STORE<bits>;
+      return isa_access (operands[0], ISA_TEXT_STORE<bits>,
+			 ISA_TEXT_STORE<bits>_MOVES);
     }
 }
   [(set_attr "type" "alu,alu,alu,alu,load,store")])
@@ -371,7 +373,7 @@
   "ISA_WIDE && (ISA_HAVE_S32 || register_operand (operands[1], SImode))"
   "@
    * return ISA_TEXT_SIGN_WORD;
-   * return ISA_TEXT_LOAD_S32;"
+   * return isa_access (operands[1], ISA_TEXT_LOAD_S32, ISA_TEXT_LOAD_S32_MOVES);"
   [(set_attr "type" "alu,load")])
 
 (define_insn_and_split "*shifts_zero_word"
@@ -441,14 +443,20 @@
   [(set (match_operand:GPR 0 "register_operand" "=r")
 	(any_extend:GPR (match_operand:SHORT 1 "memory_operand" "m")))]
   "ISA_HAVE_<SU><SHORT:bits>"
-{ return ISA_TEXT_LOAD_<SU><SHORT:bits>; }
+{
+  return isa_access (operands[1], ISA_TEXT_LOAD_<SU><SHORT:bits>,
+		     ISA_TEXT_LOAD_<SU><SHORT:bits>_MOVES);
+}
   [(set_attr "type" "load")])
 
 (define_insn "*load_zero_word"
   [(set (match_operand:DI 0 "register_operand" "=r")
 	(zero_extend:DI (match_operand:SI 1 "memory_operand" "m")))]
   "ISA_WIDE && ISA_HAVE_U32"
-{ return ISA_TEXT_LOAD_U32; }
+{
+  return isa_access (operands[1], ISA_TEXT_LOAD_U32,
+		     ISA_TEXT_LOAD_U32_MOVES);
+}
   [(set_attr "type" "load")])
 
 ;; Comparisons and branches, of whole registers: what is shorter has its sign

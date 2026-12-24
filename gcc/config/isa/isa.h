@@ -262,6 +262,11 @@ typedef struct
    : ((GLOBAL) ? DW_EH_PE_indirect : 0) | DW_EH_PE_pcrel | DW_EH_PE_sdata4)
 #define MOVE_MAX UNITS_PER_WORD
 #define SLOW_BYTE_ACCESS 1
+/* Loads and stores that then change their address, of some size.  */
+#define ISA_MOVES (ISA_MOVES_8 || ISA_MOVES_16 || ISA_MOVES_32 || ISA_MOVES_64)
+#define HAVE_POST_INCREMENT ISA_MOVES
+#define HAVE_POST_DECREMENT ISA_MOVES
+#define HAVE_POST_MODIFY_DISP ISA_MOVES
 #define NO_FUNCTION_CSE 1
 #define WORD_REGISTER_OPERATIONS 1
 #define STORE_FLAG_VALUE 1
