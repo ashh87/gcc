@@ -29,6 +29,10 @@ mshort-calls
 Target Var(isa_short_calls) Init(0)
 Call functions with a single jump, which must reach them; the linker says if it does not.
 
+mrelax
+Target Var(isa_relax) Init(1)
+Let the linker make calls shorter, where it can.
+
 mtune=
 Target RejectNegative Joined Var(isa_tune_name)
 -mtune=<processor>	Schedule for this processor, of those that the compiler was made with.

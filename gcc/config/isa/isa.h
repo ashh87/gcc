@@ -68,7 +68,7 @@
   {"float", "%{!mfloat-abi=*:-mfloat-abi=%(VALUE)}"}
 
 #undef ASM_SPEC
-#define ASM_SPEC "%{mfloat-abi=*:-mfloat-abi=%*}"
+#define ASM_SPEC "%{mfloat-abi=*:-mfloat-abi=%*} %{mno-relax}"
 
 /* Of no C library in particular: `--specs' of one says more.  With
    --sysroot it is the one there, before that of the tools' directory.  */
